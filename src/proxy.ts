@@ -1,0 +1,122 @@
+﻿import { NextRequest, NextResponse } from "next/server";
+
+const CSRF_COOKIE = "et_csrf";
+const CSRF_HEADER = "x-et-csrf";
+const FLASH_COOKIE = "et_flash";
+const FLASH_HEADER = "x-et-flash";
+
+function toHex(buffer: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buffer))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function sha256Bytes(value: string): Promise<Uint8Array> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value)
+  );
+  return new Uint8Array(digest);
+}
+
+async function csrfSecretBytes(): Promise<Uint8Array> {
+  const envSecret = process.env.ET_SECRET;
+  if (envSecret && envSecret.length >= 16) {
+    return new TextEncoder().encode(envSecret);
+  }
+  // Must match the fallback in src/engine/csrf.ts
+  return sha256Bytes("eterc-dev-secret");
+}
+
+function randomHex(byteCount: number): string {
+  const buffer = new Uint8Array(byteCount);
+  crypto.getRandomValues(buffer);
+  return Array.from(buffer)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function hmacHex(keyBytes: Uint8Array, value: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyBytes as BufferSource,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(value)
+  );
+  return toHex(signature);
+}
+
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let index = 0; index < a.length; index += 1) {
+    difference |= a.charCodeAt(index) ^ b.charCodeAt(index);
+  }
+  return difference === 0;
+}
+
+async function isValidCsrfToken(value: string): Promise<boolean> {
+  const parts = value.split(".");
+  if (parts.length !== 2) return false;
+  const [nonce, signature] = parts;
+  if (!/^[a-f0-9]{64}$/.test(nonce) || !/^[a-f0-9]{64}$/.test(signature)) {
+    return false;
+  }
+  const expected = await hmacHex(await csrfSecretBytes(), nonce);
+  return safeEqual(signature, expected);
+}
+
+export async function proxy(request: NextRequest) {
+  const requestHeaders = new Headers(request.headers);
+
+  let csrfValue = request.cookies.get(CSRF_COOKIE)?.value ?? "";
+  let setCsrfCookie = false;
+  if (!csrfValue || !(await isValidCsrfToken(csrfValue))) {
+    const nonce = randomHex(32);
+    const secret = await csrfSecretBytes();
+    csrfValue = `${nonce}.${await hmacHex(secret, nonce)}`;
+    setCsrfCookie = true;
+  }
+  requestHeaders.set(CSRF_HEADER, csrfValue);
+
+  let flashValue: string | undefined;
+  if (request.method === "GET") {
+    flashValue = request.cookies.get(FLASH_COOKIE)?.value || undefined;
+    if (flashValue) {
+      requestHeaders.set(FLASH_HEADER, flashValue);
+    }
+  }
+
+  const response = NextResponse.next({
+    request: { headers: requestHeaders },
+  });
+
+  if (setCsrfCookie) {
+    response.cookies.set(CSRF_COOKIE, csrfValue, {
+      path: "/",
+      sameSite: "lax",
+      httpOnly: false,
+      maxAge: 60 * 60 * 24 * 7,
+    });
+  }
+
+  if (flashValue) {
+    // Consume the flash message (one-shot semantics).
+    response.cookies.set(FLASH_COOKIE, "", { path: "/", maxAge: 0 });
+  }
+
+  return response;
+}
+
+export const config = {
+  matcher: [
+    "/((?!_next|favicon.ico|css/|js/|eterc-icons/|[a-z0-9_]+_module/|uploads/|api/media/uploads/|api/media/upload).*)",
+  ],
+};
+

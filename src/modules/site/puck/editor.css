@@ -1,0 +1,136 @@
+/* Puck chrome is themed to the Eterc design system.
+ * Surface/panels are gray, controls stay white with a 1px border, no shadows.
+ * The canvas is customer content and keeps the site theme. */
+.eterc-puck {
+  --puck-color-white: var(--control);
+  --puck-color-black: var(--foreground);
+  --puck-color-grey-01: var(--foreground);
+  --puck-color-grey-02: var(--foreground);
+  --puck-color-grey-03: var(--muted-foreground);
+  --puck-color-grey-04: var(--muted-foreground);
+  --puck-color-grey-05: var(--muted-foreground);
+  --puck-color-grey-06: var(--muted-foreground);
+  --puck-color-grey-07: var(--muted-foreground);
+  --puck-color-grey-08: var(--border);
+  --puck-color-grey-09: var(--border);
+  --puck-color-grey-10: var(--surface-subtle);
+  --puck-color-grey-11: var(--surface-subtle);
+  --puck-color-grey-12: var(--background);
+
+  --puck-color-surface: var(--background);
+  --puck-color-surface-muted: var(--surface-subtle);
+  --puck-color-surface-subtle: var(--background);
+  --puck-color-surface-inverse: var(--foreground);
+  --puck-color-border: var(--border);
+  --puck-color-border-hover: var(--foreground);
+  --puck-color-border-muted: var(--border);
+  --puck-color-text: var(--foreground);
+  --puck-color-text-secondary: var(--muted-foreground);
+  --puck-color-text-muted: var(--muted-foreground);
+  --puck-color-text-subtle: var(--muted-foreground);
+  --puck-color-text-inverse: var(--background);
+  --puck-color-interactive-neutral-hover: var(--surface-subtle);
+  --puck-color-bg-disabled: var(--surface-subtle);
+  --puck-color-text-disabled: var(--muted-foreground);
+  --puck-color-overlay-backdrop: color-mix(in srgb, var(--foreground) 40%, transparent);
+
+  --puck-radius-none: 0;
+  --puck-radius-xs: 2px;
+  --puck-radius-s: 4px;
+  --puck-radius-m: 6px;
+  --puck-radius-l: 8px;
+  --puck-font-family: var(--font-sans);
+  font-family: var(--font-sans);
+  color: var(--foreground);
+  background: var(--background);
+}
+
+.eterc-puck > div {
+  height: 100%;
+}
+
+.eterc-puck [class*="PuckHeader"] {
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.eterc-puck [class*="PuckLayout"] {
+  background: var(--background);
+}
+
+.eterc-puck [class*="PuckCanvas"] {
+  background: var(--surface-subtle);
+}
+
+.eterc-puck [class*="PuckFields"],
+.eterc-puck [class*="PuckComponents"] {
+  background: var(--background);
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+.eterc-puck [class*="PuckField"] input,
+.eterc-puck [class*="PuckField"] textarea,
+.eterc-puck [class*="PuckField"] select {
+  background: var(--control);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--foreground);
+}
+
+.eterc-puck [class*="PuckField"] input:focus,
+.eterc-puck [class*="PuckField"] textarea:focus,
+.eterc-puck [class*="PuckField"] select:focus {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.eterc-puck-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 8px;
+}
+
+.eterc-puck [class*="Puck"] button {
+  box-shadow: none;
+}
+
+.eterc-puck [class*="Puck"] [class*="Shadow"],
+.eterc-puck [class*="Puck"] [class*="shadow"] {
+  box-shadow: none;
+}
+
+/* Customer canvas helpers */
+.eterc-widget {
+  position: relative;
+}
+
+.eterc-richtext > :first-child {
+  margin-top: 0;
+}
+
+.eterc-richtext > :last-child {
+  margin-bottom: 0;
+}
+
+.eterc-richtext p {
+  margin: 0 0 12px;
+}
+
+.eterc-richtext ul,
+.eterc-richtext ol {
+  margin: 0 0 12px;
+  padding-left: 22px;
+}
+
+.eterc-richtext a {
+  color: var(--site-accent);
+}
+
+.eterc-richtext img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--site-radius);
+}

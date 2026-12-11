@@ -1,0 +1,66 @@
+{
+  "version": 4,
+  "framework": {
+    "provider": "nextjs",
+    "values": {}
+  },
+  "auth": {
+    "provider": "builtin",
+    "values": {}
+  },
+  "database": {
+    "provider": "sqlite",
+    "values": {
+      "file": "prisma/dev.db"
+    }
+  },
+  "orm": {
+    "provider": "drizzle",
+    "values": {}
+  },
+  "cache": {
+    "provider": "memory",
+    "values": {}
+  },
+  "jobs": {
+    "provider": "immediate",
+    "values": {}
+  },
+  "storage": {
+    "provider": "local",
+    "values": {}
+  },
+  "email": {
+    "provider": "none",
+    "values": {}
+  },
+  "sms": {
+    "provider": "none",
+    "values": {}
+  },
+  "whatsapp": {
+    "provider": "none",
+    "values": {}
+  },
+  "telegram": {
+    "provider": "none",
+    "values": {}
+  },
+  "payments": {
+    "provider": "none",
+    "values": {}
+  },
+  "ai": {
+    "provider": "none",
+    "values": {}
+  },
+  "automation": {
+    "provider": "embedded",
+    "values": {}
+  },
+  "deployment": {
+    "provider": "local",
+    "values": {}
+  }
+}
+

@@ -1,0 +1,131 @@
+# Eterc Core naming and architecture
+
+Status: current
+
+This document describes the naming rules and architectural boundaries used by
+Eterc Core.
+
+## 1. Brand and package names
+
+| Item | Value |
+|---|---|
+| Project name | **Eterc Core** |
+| Package name | `eterc` |
+| Repository | `https://github.com/eterc-app/core` |
+| Home page | `https://eterc.app` |
+| Documentation | `https://eterc.app/docs` |
+
+All outbound project links are kept in `src/engine/config.ts`.
+
+Eterc Core is an MIT-licensed composable app runtime for Next.js. The required
+copyright and permission notices for upstream work are preserved in
+`THIRD_PARTY_NOTICES.md`.
+
+## 2. Naming contract
+
+| Kind | Rule | Example |
+|---|---|---|
+| Framework classes | `Pascal_snake` | `Cms_admin`, `Eterc_administrators` |
+| Files for framework classes | Same name as the class | `Eterc_administrators.ts` |
+| Controller/model methods | `snake_case` | `submit_login`, `data_snapshot` |
+| TS-only framework functions | `snake_case` | `site_url`, `build_request` |
+| React components | `PascalCase` | `AdminTemplate`, `EtForm`, `EtButton` |
+| React hooks | `use` + `PascalCase` | `useEtUi` |
+| Constants | `UPPER_SNAKE_CASE` | `BASE_URL`, `ET_SECRET` |
+| Cookies, headers, DB, URLs | Eterc names | `et_session`, `eterctoken`, `eterc_user_id` |
+
+React and Next.js naming rules take precedence for components, hooks, reserved
+exports, and third-party APIs.
+
+## 3. Modules and files
+
+Controllers live in `src/modules/<module>/<Class>.ts` and extend `Eterc`.
+Views are React components registered per module and aggregated in
+`src/modules/views.ts`. Controllers are loaded through
+`src/engine/registrations.ts`.
+
+Framework modules:
+
+- `welcome`, `setup`, `login` (including `forgot_password`)
+- `eterc_security`, `eterc_email`, `eterc_administrators`
+- `cms`, `cms_admin`, `cms_api`, `media`
+- `pagination`, `db`, `utilities`, `file`, `image`
+
+The core services (`flashdata`, `form`, `string_service`, `templates`,
+`eterc_tokens`, `url`, `validation`) are implemented inside `src/engine`.
+
+## 4. Public URLs
+
+Clean paths are the canonical browser URLs:
+
+| Public URL | Internal module |
+|---|---|
+| `/admin` | `cms_admin` |
+| `/admin/media` | `media` |
+| `/administrators/manage` | `eterc_administrators` |
+
+The alias resolution lives in `src/engine/url-aliases.ts`. The browser URL and
+`current_url()` keep the clean path; `site_url()` emits the clean path. The
+API lives under `/api/v1/{resource}/{method}`, with OpenAPI at `/api/openapi`
+and the Scalar reference at `/api-reference`.
+
+## 5. Database
+
+SQLite is used by both the framework `Db` class and Prisma. The schema lives in
+`prisma/schema.prisma`; the installer DDL lives in
+`src/modules/setup/Setup_model.ts`.
+
+Core tables:
+
+- `eterc_user_levels`
+- `eterc_users`
+- `eterc_administrators`
+- `eterc_tokens`
+- `et_sessions`
+- `login_attempts`
+- `password_resets`
+- `cms_collections`, `cms_fields` and dynamic collection tables
+- `eterc_roles`, `eterc_permissions`, `eterc_api_keys`
+
+The installer is idempotent. A fresh project starts in the setup wizard and
+creates the schema and first administrator.
+
+## 6. Sessions, tokens, and CSRF
+
+| Concern | Storage |
+|---|---|
+| Session id | `et_session` cookie and `et_sessions` table |
+| Auth token cookie | `eterctoken` |
+| Auth token header | `EtercToken` |
+| Auth token storage | `eterc_tokens` table and session value |
+| Flashdata | `et_flash` cookie, `x-et-flash` header |
+| CSRF | `et_csrf` cookie, `x-et-csrf` header |
+
+The API accepts the signed-in session as well as an `EtercToken` header.
+
+## 7. JSON API and Scalar
+
+- Public API routes: `/api/v1/{resource}/{method}`.
+- Only controllers registered under a module ending in `_api` are exposed.
+- Methods whose names start with `_` are private.
+- OpenAPI 3.1 document: `/api/openapi`.
+- Interactive reference: `/api-reference` (Scalar).
+
+OpenAPI fragments are read from `src/modules/<module>/assets/api.json` at
+request time. See `README.md` for an example resource.
+
+## 8. Styling
+
+Tailwind CSS 4 and shadcn/ui are the only styling system. The single authored
+stylesheet is `src/app/globals.css`; runtime pagination CSS is the documented
+exception. `npm run styles:check` enforces the rule.
+
+## 9. Validation
+
+Before committing:
+
+```bash
+npm run typecheck
+npm run styles:check
+npm run test:run
+```

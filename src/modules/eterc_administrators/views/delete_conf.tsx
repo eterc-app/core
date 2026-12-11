@@ -1,0 +1,39 @@
+import { AlertTriangle } from "lucide-react";
+import { EtForm } from "@/engine/ui/EtForm";
+import type { EtViewProps } from "@/engine/views-registry";
+import { Notice } from "@/components/app/Notice";
+import { Button } from "@/components/ui/button";
+
+export default function DeleteConf({ data }: EtViewProps) {
+  const update_id = Number(data.update_id ?? 0);
+
+  return (
+    <div className="app-page max-w-3xl">
+
+      <div className="space-y-4">
+        <div className="border-b border-border pb-3">
+          <h2 className="text-base font-semibold text-foreground">Confirmation required</h2>
+        </div>
+        <div className="space-y-4">
+          <Notice icon={AlertTriangle} tone="destructive">
+            You are about to delete this administrator. This cannot be undone.
+          </Notice>
+
+          <EtForm
+            action="eterc_administrators/submit_delete"
+            params={[update_id]}
+          >
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Button type="submit" variant="destructive">
+                Delete
+              </Button>
+              <Button asChild variant="outline">
+                <a href={String(data.cancel_url ?? "")}>Cancel</a>
+              </Button>
+            </div>
+          </EtForm>
+        </div>
+      </div>
+    </div>
+  );
+}

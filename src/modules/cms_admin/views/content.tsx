@@ -1,0 +1,4012 @@
+"use client";
+
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  ArrowDown,
+  ArrowDownAZ,
+  ArrowDownUp,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowUp,
+  ArrowUpAZ,
+  Box,
+  CalendarDays,
+  Check,
+  CircleCheck,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Columns3,
+  Database,
+  Filter,
+  FileSpreadsheet,
+  GripVertical,
+  EyeOff,
+  History,
+  Image as ImageIcon,
+  LayoutGrid,
+  Layers,
+  Loader2,
+  MapPin,
+  Pencil,
+  Plus,
+  SquarePlus,
+  Share2,
+  Sparkles,
+  SquareTerminal,
+  Table2,
+  Trash2,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  PageActionsPortal,
+  PageRightSidebarPortal,
+  PageSidebarPortal,
+  usePageRightSidebar,
+  useSetNavbarMeta,
+} from "@/components/app/PageActionsSlot";
+import { useConfirm } from "@/components/app/ConfirmDialog";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetHeader,
+} from "@/components/ui/sheet";
+import { DialogTitle, Dialog, DialogContent, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import type { EtViewProps } from "@/engine/views-registry";
+import { cn } from "@/lib/utils";
+import type {
+  CmsCollectionWithFields,
+  CmsField,
+} from "@/modules/cms/cms-types";
+import { ContentSidebar } from "./ContentSidebar";
+import { SavedViewsControl, type SavedView } from "./SavedViewsControl";
+import { ExcelImportDialog } from "./ExcelImportDialog";
+import {
+  ContentSearch,
+  add_filter_node,
+  create_filter_condition,
+  create_filter_group,
+  filter_conditions,
+  filter_group_payload,
+  remove_filter_node,
+  reorder_filter_nodes,
+  set_filter_group_junction,
+  update_filter_condition,
+  type FilterCondition,
+  type FilterGroup,
+  type FilterJunction,
+} from "./ContentSearch";
+
+import {
+  CmsFieldForm,
+  FieldInput,
+  FieldValueDisplay,
+  default_value_for_field,
+  is_computed_field,
+  is_status_field,
+  is_system_sort_field,
+  is_alias_field,
+} from "./field-inputs";
+import { field_choices } from "./field-inputs/types";
+import { MapCanvas } from "./field-inputs/MapCanvas";
+import {
+  effective_field,
+  field_rule_matches,
+} from "@/modules/cms/cms-field-rule-evaluation";
+import { BusyButton, CopyButton, EmptyState, cms_call, format_datetime } from "./ui";
+import {
+  collection_schema,
+  csv_cell,
+  download_text,
+  import_field_value,
+  parse_csv,
+} from "./workspace-transfer";
+
+interface Snapshot {
+  collections?: CmsCollectionWithFields[];
+  selected?: CmsCollectionWithFields | null;
+  fields?: CmsField[];
+  records?: Record<string, unknown>[];
+  user_labels?: Record<string, string>;
+  total?: number;
+  page?: number;
+  pages?: number;
+  limit?: number;
+  search?: string;
+  csrf_token?: string;
+  media_upload_url?: string;
+  media_api_root?: string;
+}
+
+interface RecordRevision {
+  id: string;
+  action: string;
+  before: unknown;
+  after: unknown;
+  actor_user_id: number | null;
+  created_at: number;
+}
+
+function revision_summary(revision: RecordRevision): string {
+  if (revision.action === "create") return "Record created";
+  if (revision.action === "delete") return "Record deleted";
+  if (revision.action === "restore") return "Record restored";
+  const before =
+    revision.before && typeof revision.before === "object"
+      ? (revision.before as Record<string, unknown>)
+      : {};
+  const after =
+    revision.after && typeof revision.after === "object"
+      ? (revision.after as Record<string, unknown>)
+      : {};
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  const changed = [...keys].filter(
+    (key) => JSON.stringify(before[key]) !== JSON.stringify(after[key])
+  );
+  if (changed.length === 0) return "No visible field changes";
+  return `${changed.slice(0, 4).join(", ")}${changed.length > 4 ? "…" : ""}`;
+}
+
+type DisplayLayout = "table" | "cards" | "calendar" | "kanban" | "map";
+type CalendarView = "month" | "week" | "day" | "list";
+type SidebarSection = "layout" | "import" | "assistant";
+type ColumnAlignment = "left" | "center" | "right";
+
+const display_layouts: {
+  value: DisplayLayout;
+  label: string;
+  Icon: typeof LayoutGrid;
+}[] = [
+  { value: "table", label: "Table", Icon: Table2 },
+  { value: "cards", label: "Cards", Icon: LayoutGrid },
+  { value: "calendar", label: "Calendar", Icon: CalendarDays },
+  { value: "kanban", label: "Kanban", Icon: Columns3 },
+  { value: "map", label: "Map", Icon: MapPin },
+];
+
+const collection_layout_storage_key = "eterc-cms-content-layouts";
+const layout_storage_unavailable = "__layout_storage_unavailable__";
+const layout_storage_listeners = new Set<() => void>();
+
+function subscribe_layout_storage(listener: () => void): () => void {
+  layout_storage_listeners.add(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    layout_storage_listeners.delete(listener);
+    window.removeEventListener("storage", listener);
+  };
+}
+
+function get_layout_storage_snapshot(): string | null {
+  try {
+    return window.localStorage.getItem(collection_layout_storage_key);
+  } catch {
+    return layout_storage_unavailable;
+  }
+}
+
+interface ColumnSort {
+  field: string;
+  direction: "asc" | "desc";
+}
+
+function is_display_layout(value: string): value is DisplayLayout {
+  return display_layouts.some((layout) => layout.value === value);
+}
+
+function pagination_items(
+  current: number,
+  total: number
+): (number | "start-ellipsis" | "end-ellipsis")[] {
+  if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1);
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  return [
+    1,
+    ...(start > 2 ? (["start-ellipsis"] as const) : []),
+    ...Array.from({ length: end - start + 1 }, (_, index) => start + index),
+    ...(end < total - 1 ? (["end-ellipsis"] as const) : []),
+    total,
+  ];
+}
+
+function parse_calendar_date(value: unknown): Date | null {
+  if (typeof value === "string") {
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (dateOnly) {
+      const [, year, month, day] = dateOnly;
+      const localDate = new Date(Number(year), Number(month) - 1, Number(day));
+      if (
+        localDate.getFullYear() === Number(year) &&
+        localDate.getMonth() === Number(month) - 1 &&
+        localDate.getDate() === Number(day)
+      ) {
+        return localDate;
+      }
+      return null;
+    }
+  }
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function coordinates(value: unknown): { latitude: number; longitude: number } | null {
+  let parsed = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (
+    Array.isArray(parsed) &&
+    parsed.length >= 2 &&
+    Number.isFinite(Number(parsed[0])) &&
+    Number.isFinite(Number(parsed[1])) &&
+    Number(parsed[0]) >= -180 &&
+    Number(parsed[0]) <= 180 &&
+    Number(parsed[1]) >= -90 &&
+    Number(parsed[1]) <= 90
+  ) {
+    return { longitude: Number(parsed[0]), latitude: Number(parsed[1]) };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const point = parsed as Record<string, unknown>;
+  const rawCoordinates = point.coordinates;
+  const latitude = Number(
+    point.latitude ?? point.lat ??
+      (Array.isArray(rawCoordinates) ? rawCoordinates[1] : undefined)
+  );
+  const longitude = Number(
+    point.longitude ?? point.lng ?? point.lon ??
+      (Array.isArray(rawCoordinates) ? rawCoordinates[0] : undefined)
+  );
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+  return { latitude, longitude };
+}
+
+function record_defaults(fields: CmsField[]): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (is_alias_field(field) || field.interface === "child_records") continue;
+    values[field.name] = default_value_for_field(field);
+  }
+  return values;
+}
+
+function parse_record_value(field: CmsField, value: unknown): unknown {
+  if (
+    is_status_field(field) &&
+    (value === null || value === undefined || value === "")
+  ) {
+    return "draft";
+  }
+  if (value === null || value === undefined) {
+    return default_value_for_field(field);
+  }
+  if (field.type === "json" && typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return default_value_for_field(field);
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+const no_layout_option = "__no_layout_option__";
+
+const table_column_divider =
+  "border-r border-border";
+
+function LayoutOptionPicker({
+  label,
+  value,
+  options,
+  placeholder,
+  onValueChange,
+  onClear,
+}: {
+  label: string;
+  value: string | undefined;
+  options: { value: string; label: string }[];
+  placeholder: string;
+  onValueChange: (value: string) => void;
+  onClear: () => void;
+}) {
+  const selectedOption = options.find((option) => option.value === value);
+
+  return (
+    <div className="flex min-h-11 items-center gap-2 rounded-xl border border-input bg-control p-2">
+      {selectedOption ? (
+        <button
+          type="button"
+          aria-label={`Remove ${selectedOption.label} from ${label}`}
+          onClick={onClear}
+          className="mr-auto max-w-full cursor-pointer truncate rounded-full bg-muted px-2 py-0.5 text-xs font-medium transition-colors hover:bg-destructive hover:text-destructive-foreground"
+        >
+          {selectedOption.label}
+        </button>
+      ) : (
+        <span className="min-w-0 flex-1 truncate px-1 text-sm text-muted-foreground">
+          {placeholder}
+        </span>
+      )}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={`Choose ${label}`}
+            disabled={options.length === 0}
+            className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <SquarePlus className="size-6" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {options.map((option) => (
+            <DropdownMenuItem
+              key={option.value}
+              onSelect={() => onValueChange(option.value)}
+            >
+              {option.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+function ColumnResizeHandle({
+  label,
+  active,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+}: {
+  label: string;
+  active: boolean;
+  onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerMove: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerUp: (event: React.PointerEvent<HTMLButtonElement>) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={`Resize ${label} column`}
+      className={cn(
+        "absolute right-0 top-0 z-10 h-full w-2 translate-x-1/2 cursor-col-resize touch-none after:absolute after:inset-y-2 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-border/60 hover:after:w-0.5 hover:after:bg-primary focus-visible:after:w-0.5 focus-visible:after:bg-primary",
+        active && "after:w-0.5 after:bg-primary"
+      )}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onClick={(event) => event.stopPropagation()}
+ />
+  );
+}
+
+export default function ContentManager({ data }: EtViewProps) {
+  const initial = data as unknown as Snapshot;
+  const [collections, setCollections] = useState<CmsCollectionWithFields[]>(
+    initial.collections ?? []
+  );
+  const [selected, setSelected] = useState<CmsCollectionWithFields | null>(
+    initial.selected ?? null
+  );
+  const [fields, setFields] = useState<CmsField[]>(initial.fields ?? []);
+  const [records, setRecords] = useState<Record<string, unknown>[]>(
+    initial.records ?? []
+  );
+  const [userLabels, setUserLabels] = useState<Record<string, string>>(
+    initial.user_labels ?? {}
+  );
+  const [total, setTotal] = useState(Number(initial.total ?? 0));
+  const [page, setPage] = useState(Number(initial.page ?? 1));
+  const [pages, setPages] = useState(Number(initial.pages ?? 1));
+  const [search, setSearch] = useState(String(initial.search ?? ""));
+  const [searchInput, setSearchInput] = useState(String(initial.search ?? ""));
+  const [busy, setBusy] = useState(false);
+  const { confirm, dialog: confirm_dialog } = useConfirm();
+
+ // Mode: "table" for record listing, "record-form" for editing/creating a single record
+  const [viewMode, setViewMode] = useState<"table" | "record-form">("table");
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
+  const [reordering, setReordering] = useState(false);
+  const [draggedRecordId, setDraggedRecordId] = useState<string | null>(null);
+  const [dropTargetRecordId, setDropTargetRecordId] = useState<string | null>(null);
+  const [kanbanDraggedRecordId, setKanbanDraggedRecordId] = useState<string | null>(null);
+  const [kanbanDropTargetKey, setKanbanDropTargetKey] = useState<string | null>(null);
+  const [kanbanUpdating, setKanbanUpdating] = useState(false);
+  const savedLayoutPreferences = useSyncExternalStore(
+    subscribe_layout_storage,
+    get_layout_storage_snapshot,
+    () => null
+  );
+  const layoutPreferences = useMemo<Record<string, DisplayLayout>>(() => {
+    if (!savedLayoutPreferences || savedLayoutPreferences === layout_storage_unavailable) {
+      return {};
+    }
+    try {
+      const parsed: unknown = JSON.parse(savedLayoutPreferences);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Saved layout preferences are invalid.");
+      }
+      return Object.fromEntries(
+        Object.entries(parsed).filter(
+          ([, value]) => typeof value === "string" && is_display_layout(value)
+        )
+      ) as Record<string, DisplayLayout>;
+    } catch (error) {
+      console.error("Could not parse saved collection layouts.", error);
+      return {};
+    }
+  }, [savedLayoutPreferences]);
+  const displayLayout = selected
+    ? layoutPreferences[selected.name] ?? "table"
+    : "table";
+  const previousDisplayLayout = useRef<DisplayLayout>("table");
+  const [cardSize, setCardSize] = useState<
+    "small" | "medium" | "large" | "extra-large"
+  >("small");
+  const [cardImageField, setCardImageField] = useState("auto");
+  const [cardTitleFieldNames, setCardTitleFieldNames] = useState<string[] | null>(
+    null
+  );
+  const [cardSubtitleFieldNames, setCardSubtitleFieldNames] = useState<
+    string[] | null
+  >(null);
+  const {
+    collapsed: viewPanelCollapsed,
+    setCollapsed: setViewPanelCollapsed,
+  } = usePageRightSidebar();
+  const [sidebarSection, setSidebarSection] = useState<SidebarSection>("layout");
+  useEffect(() => {
+    if (
+      displayLayout === "map" &&
+      previousDisplayLayout.current !== "map"
+    ) {
+      setSidebarSection("layout");
+    }
+    previousDisplayLayout.current = displayLayout;
+  }, [displayLayout]);
+  const [columnSort, setColumnSort] = useState<ColumnSort | null>(null);
+  const [columnAlignments, setColumnAlignments] = useState<
+    Record<string, ColumnAlignment>
+  >({});
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
+  const [resizingColumn, setResizingColumn] = useState<string | null>(null);
+  const [recordContextMenu, setRecordContextMenu] = useState<{
+    x: number;
+    y: number;
+    record: Record<string, unknown>;
+    rowId: string;
+    index: number;
+  } | null>(null);
+  const columnResizeRef = useRef<{
+    key: string;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+  const [columnPreferences, setColumnPreferences] = useState<Record<string, string[]>>({});
+  const [primaryKeyColumnVisibility, setPrimaryKeyColumnVisibility] = useState<Record<string, boolean>>({});
+  const [filterGroup, setFilterGroup] = useState<FilterGroup>(() =>
+    create_filter_group()
+  );
+  const filterGroupRef = useRef(filterGroup);
+  const [calendarField, setCalendarField] = useState("");
+  const [calendarEndField, setCalendarEndField] = useState("");
+  const [calendarDisplayField, setCalendarDisplayField] = useState("");
+  const [calendarFirstDay, setCalendarFirstDay] = useState(0);
+  const [calendarView, setCalendarView] = useState<CalendarView>("month");
+  const [calendarRecordOffsets, setCalendarRecordOffsets] = useState<
+    Record<string, number>
+  >({});
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date());
+  const [kanbanField, setKanbanField] = useState("");
+  const [kanbanTitleField, setKanbanTitleField] = useState("");
+  const [kanbanTextField, setKanbanTextField] = useState("");
+  const [mapField, setMapField] = useState("");
+  const [mapDisplayField, setMapDisplayField] = useState("");
+  const [clusterNearbyData, setClusterNearbyData] = useState(false);
+  const [importingRecords, setImportingRecords] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
+  const [publicFormOpen, setPublicFormOpen] = useState(false);
+  const [publicFormUrl, setPublicFormUrl] = useState("");
+  const [publicFormQr, setPublicFormQr] = useState("");
+  const [publicFormCreating, setPublicFormCreating] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+
+ // Record Form state
+  const [editingRecord, setEditingRecord] = useState<Record<string, unknown> | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRows, setHistoryRows] = useState<RecordRevision[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkFieldName, setBulkFieldName] = useState("");
+  const [bulkValue, setBulkValue] = useState<unknown>(undefined);
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [recordValues, setRecordValues] = useState<Record<string, unknown>>({});
+  const [recordSaving, setRecordSaving] = useState(false);
+
+  const setDisplayLayout = (layout: DisplayLayout) => {
+    if (!selected) return;
+    const next = { ...layoutPreferences, [selected.name]: layout };
+    try {
+      window.localStorage.setItem(
+        collection_layout_storage_key,
+        JSON.stringify(next)
+      );
+      layout_storage_listeners.forEach((listener) => listener());
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? `Could not save this collection's layout: ${error.message}`
+          : "Could not save this collection's layout."
+      );
+    }
+    if (layout === "map") {
+      setSidebarSection("layout");
+    }
+  };
+
+  useEffect(() => {
+    if (savedLayoutPreferences === layout_storage_unavailable) {
+      toast.error("Could not access saved collection layouts in this browser.");
+    }
+  }, [savedLayoutPreferences]);
+
+  useEffect(() => {
+    filterGroupRef.current = filterGroup;
+  }, [filterGroup]);
+
+  const applySnapshot = useCallback((snapshot: Snapshot) => {
+    setCollections(snapshot.collections ?? []);
+    setSelected(snapshot.selected ?? null);
+    setFields(snapshot.fields ?? []);
+    setRecords(snapshot.records ?? []);
+    setUserLabels(snapshot.user_labels ?? {});
+    setTotal(Number(snapshot.total ?? 0));
+    setPage(Number(snapshot.page ?? 1));
+    setPages(Number(snapshot.pages ?? 1));
+    setSearch(String(snapshot.search ?? ""));
+    setSearchInput(String(snapshot.search ?? ""));
+  }, []);
+
+  const refresh = useCallback(
+    async (
+      collectionName?: string,
+      nextPage = 1,
+      nextSearch = search,
+      nextFilterGroup: FilterGroup = filterGroup,
+      nextSort: ColumnSort | null = columnSort
+    ) => {
+      setBusy(true);
+      try {
+        const snapshot = await cms_call<Snapshot>("data_state", {
+          collection: collectionName ?? selected?.name ?? "",
+          page: nextPage,
+          search: nextSearch,
+          filter: filter_group_payload(nextFilterGroup, fields),
+          sort: nextSort?.field,
+          direction: nextSort?.direction,
+        });
+        applySnapshot(snapshot);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not load content.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applySnapshot, columnSort, fields, filterGroup, search, selected]
+  );
+
+  const updateFilterGroup = useCallback(
+    (nextGroup: FilterGroup, apply = true) => {
+      filterGroupRef.current = nextGroup;
+      setFilterGroup(nextGroup);
+      if (!apply) return;
+      setSelectedRowIds(new Set());
+      void refresh(selected?.name, 1, search, nextGroup, columnSort);
+    },
+    [columnSort, refresh, search, selected?.name]
+  );
+
+  const applyColumnSort = useCallback(
+    (nextSort: ColumnSort | null) => {
+      setColumnSort(nextSort);
+      void refresh(selected?.name, 1, search, filterGroup, nextSort);
+    },
+    [filterGroup, refresh, search, selected?.name]
+  );
+
+  const selectCollection = useCallback(
+    async (name: string) => {
+      const emptyFilterGroup = create_filter_group();
+      setViewMode("table");
+      setSelectedRowIds(new Set());
+      filterGroupRef.current = emptyFilterGroup;
+      setFilterGroup(emptyFilterGroup);
+      setCalendarField("");
+      setCalendarEndField("");
+      setCalendarDisplayField("");
+      setCalendarView("month");
+      setCalendarRecordOffsets({});
+      setKanbanField("");
+      setKanbanTitleField("");
+      setKanbanTextField("");
+      setKanbanDraggedRecordId(null);
+      setKanbanDropTargetKey(null);
+      setMapField("");
+      setColumnSort(null);
+      await refresh(name, 1, "", emptyFilterGroup, null);
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        url.searchParams.set("collection", name);
+        window.history.replaceState(null, "", url);
+      }
+    },
+    [refresh]
+  );
+
+  const submitSearch = useCallback(
+    async (event?: React.FormEvent) => {
+      event?.preventDefault();
+      await refresh(selected?.name, 1, searchInput.trim());
+    },
+    [refresh, searchInput, selected?.name]
+  );
+
+  const addFilterCondition = useCallback(
+    (groupId: string, field: CmsField) => {
+      const condition = create_filter_condition(field);
+      updateFilterGroup(
+        add_filter_node(filterGroupRef.current, groupId, condition)
+      );
+      return condition.id;
+    },
+    [updateFilterGroup]
+  );
+
+  const addFilterGroup = useCallback(
+    (groupId: string) => {
+      updateFilterGroup(
+        add_filter_node(filterGroupRef.current, groupId, create_filter_group())
+      );
+    },
+    [updateFilterGroup]
+  );
+
+  const changeFilterCondition = useCallback(
+    (
+      id: string,
+      changes: Partial<Pick<FilterCondition, "field" | "operator" | "value">>,
+      commit = true
+    ) => {
+      updateFilterGroup(
+        update_filter_condition(filterGroupRef.current, id, changes),
+        commit
+      );
+    },
+    [updateFilterGroup]
+  );
+
+  const removeFilterNode = useCallback(
+    (id: string) => {
+      updateFilterGroup(remove_filter_node(filterGroupRef.current, id));
+    },
+    [updateFilterGroup]
+  );
+
+  const setFilterGroupJunction = useCallback(
+    (groupId: string, junction: FilterJunction) => {
+      updateFilterGroup(
+        set_filter_group_junction(filterGroupRef.current, groupId, junction)
+      );
+    },
+    [updateFilterGroup]
+  );
+
+  const reorderFilterNodes = useCallback(
+    (fromId: string, toId: string) => {
+      updateFilterGroup(
+        reorder_filter_nodes(filterGroupRef.current, fromId, toId)
+      );
+    },
+    [updateFilterGroup]
+  );
+
+  const openCreateRecord = useCallback(() => {
+    setEditingRecord(null);
+    setRecordValues(record_defaults(fields));
+    setViewMode("record-form");
+  }, [fields]);
+
+  const openEditRecord = useCallback(
+    (record: Record<string, unknown>) => {
+      setEditingRecord(record);
+      const values: Record<string, unknown> = {};
+      for (const field of fields) {
+        if (is_alias_field(field) || field.interface === "child_records") continue;
+        values[field.name] = parse_record_value(field, record[field.name]);
+      }
+      for (const [key, value] of Object.entries(record)) {
+        if (!(key in values)) values[key] = value ?? "";
+      }
+      setRecordValues(values);
+      setViewMode("record-form");
+    },
+    [fields]
+  );
+
+  const saveRecord = useCallback(async () => {
+    if (!selected) return;
+    setRecordSaving(true);
+    try {
+      const values: Record<string, unknown> = {};
+      const effectiveFields = new Map(
+        fields.map((field) => [field.name, effective_field(field, recordValues)])
+      );
+      for (const field of fields) {
+        const effective = effectiveFields.get(field.name)!;
+        if (effective.hidden || effective.readonly) continue;
+        if (
+          is_alias_field(field) ||
+          field.interface === "child_records" ||
+          field.interface === "many_to_many_junction" ||
+          field.interface === "reverse_relation"
+        ) {
+          continue;
+        }
+        if (editingRecord && field.name === selected.primary_key) continue;
+        const rawValue = recordValues[field.name];
+        const value =
+          is_status_field(field) &&
+          (rawValue === null || rawValue === undefined || rawValue === "")
+            ? "draft"
+            : rawValue;
+        if (value !== undefined) values[field.name] = value;
+      }
+
+      const validationValues = { ...recordValues, ...values };
+      for (const field of fields) {
+        const effective = effectiveFields.get(field.name)!;
+        if (effective.hidden && effective.clear_hidden_value_on_save) {
+          validationValues[field.name] = field.options.default ?? null;
+        }
+      }
+      for (const field of fields) {
+        if (
+          is_alias_field(field) ||
+          field.interface === "child_records" ||
+          field.interface === "many_to_many_junction" ||
+          field.interface === "reverse_relation"
+        ) {
+          continue;
+        }
+        const effective = effectiveFields.get(field.name)!;
+        if (effective.readonly) continue;
+        if (!editingRecord && field.name === selected.primary_key) continue;
+        if (
+          !(effective.hidden && effective.clear_hidden_value_on_save) &&
+          effective.required &&
+          (validationValues[field.name] === null ||
+            validationValues[field.name] === undefined ||
+            validationValues[field.name] === "")
+        ) {
+          throw new Error(`Field '${field.label || field.name}' is required.`);
+        }
+        if (
+          field.validation.conditions.length > 0 &&
+          !field_rule_matches(field.validation, validationValues)
+        ) {
+          throw new Error(
+            field.validation_message ||
+              `Field '${field.label || field.name}' does not meet its validation rules.`
+          );
+        }
+      }
+
+      const junctionFields = fields.filter(
+        (field) => field.interface === "many_to_many_junction"
+      );
+      const persistJunctions = async (recordId: string | number) => {
+        for (const field of junctionFields) {
+          const ids = Array.isArray(recordValues[field.name])
+            ? (recordValues[field.name] as unknown[]).map(String)
+            : [];
+          await cms_call("data_relation_save", {
+            parent_collection: selected.name,
+            parent_id: recordId,
+            field: field.name,
+            ids,
+          });
+        }
+      };
+
+      if (editingRecord) {
+        const updated = await cms_call<Record<string, unknown>>(
+          "data_record_update",
+          {
+            collection: selected.name,
+            id: editingRecord[selected.primary_key],
+            values,
+          }
+        );
+        await persistJunctions(
+          (updated[selected.primary_key] ??
+            editingRecord[selected.primary_key]) as string | number
+        );
+        toast.success("Record updated.");
+      } else {
+        const created = await cms_call<Record<string, unknown>>(
+          "data_record_create",
+          {
+            collection: selected.name,
+            values,
+          }
+        );
+        await persistJunctions(created[selected.primary_key] as string | number);
+        const hasChildRecords = fields.some(
+          (field) => field.interface === "child_records"
+        );
+        if (hasChildRecords) {
+          setEditingRecord(created);
+          setRecordValues((current) => ({ ...current, ...created }));
+          toast.success("Record created. Add child rows below.");
+          await refresh(selected.name, page, search);
+          return;
+        }
+        toast.success("Record created.");
+      }
+      setViewMode("table");
+      await refresh(selected.name, page, search);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save the record.");
+    } finally {
+      setRecordSaving(false);
+    }
+  }, [editingRecord, fields, page, recordValues, refresh, search, selected]);
+
+  const deleteRecord = useCallback(
+    async (record: Record<string, unknown>) => {
+      if (!selected) return;
+      const confirmed = await confirm({
+        title: "Delete record?",
+        description: (
+          <>
+            This record will be moved to the recycle bin. You can restore it
+            from{" "}
+            <span className="font-mono text-foreground">/admin/recycle-bin</span>.
+          </>
+        ),
+        confirmLabel: "Delete",
+      });
+      if (!confirmed) return;
+      try {
+        await cms_call("data_record_delete", {
+          collection: selected.name,
+          id: record[selected.primary_key],
+        });
+        toast.success("Record deleted.");
+        setViewMode("table");
+        await refresh(selected.name, page, search);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not delete the record.");
+      }
+    },
+    [confirm, page, refresh, search, selected]
+  );
+
+  const deleteSelected = useCallback(async () => {
+    if (!selected || selectedRowIds.size === 0) return;
+    const confirmed = await confirm({
+      title: `Delete ${selectedRowIds.size} record${selectedRowIds.size === 1 ? "" : "s"}?`,
+      description: "The selected records will be permanently removed from the database.",
+      confirmLabel: `Delete ${selectedRowIds.size} record${selectedRowIds.size === 1 ? "" : "s"}`,
+    });
+    if (!confirmed) return;
+    try {
+      for (const id of Array.from(selectedRowIds)) {
+        await cms_call("data_record_delete", { collection: selected.name, id });
+      }
+      toast.success(`Deleted ${selectedRowIds.size} record${selectedRowIds.size === 1 ? "" : "s"}.`);
+      setSelectedRowIds(new Set());
+      await refresh(selected.name, 1, search);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete records.");
+    }
+  }, [confirm, refresh, search, selected, selectedRowIds]);
+
+  const openHistory = useCallback(async () => {
+    if (!selected || !editingRecord) return;
+    setHistoryOpen(true);
+    setHistoryLoading(true);
+    try {
+      const result = await cms_call<{ revisions: RecordRevision[] }>(
+        "data_record_history",
+        {
+          collection: selected.name,
+          id: editingRecord[selected.primary_key],
+        }
+      );
+      setHistoryRows(Array.isArray(result.revisions) ? result.revisions : []);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not load record history."
+      );
+      setHistoryRows([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [editingRecord, selected]);
+
+  const visibleFields = useMemo(
+    () => fields.filter((field) => !field.hidden),
+    [fields]
+  );
+  const filterFields = useMemo(
+    () => visibleFields.filter((field) => !is_computed_field(field)),
+    [visibleFields]
+  );
+  const sortField = useMemo(
+    () => fields.find(is_system_sort_field),
+    [fields]
+  );
+  const manualOrderingActive =
+    Boolean(sortField) &&
+    (selected?.ordering_mode ??
+      (sortField ? "manual" : "default")) === "manual";
+  const canReorderRecords =
+    manualOrderingActive &&
+    !columnSort &&
+    !search.trim() &&
+    !searchInput.trim() &&
+    viewMode === "table";
+  const availableTableFields = useMemo(
+    () =>
+      visibleFields.filter(
+        (field) =>
+          field.name !== selected?.primary_key && !is_alias_field(field)
+      ),
+    [selected?.primary_key, visibleFields]
+  );
+  const tableFields = useMemo(() => {
+    const saved = selected ? columnPreferences[selected.name] : undefined;
+    if (saved) {
+      return saved
+        .map((name) => availableTableFields.find((field) => field.name === name))
+        .filter((field): field is CmsField => Boolean(field));
+    }
+    const shown = availableTableFields.slice(0, 8);
+    if (sortField && !shown.some((field) => field.name === sortField.name)) {
+      return [...availableTableFields.slice(0, 7), sortField];
+    }
+    return shown;
+  }, [availableTableFields, columnPreferences, selected, sortField]);
+  const cardSortFields = [
+    ...(selected &&
+    !fields.some((field) => field.name === selected.primary_key)
+      ? [{ name: selected.primary_key, label: selected.primary_key }]
+      : []),
+    ...fields
+      .filter((field) => !is_alias_field(field))
+      .map((field) => ({
+        name: field.name,
+        label: field.label || field.name,
+      })),
+  ];
+  const defaultCardSortField =
+    cardSortFields.find((field) => field.name.toLowerCase() === "id") ??
+    cardSortFields[0];
+  const nonTablePaginationItems = pagination_items(page, pages);
+  const primaryKeyColumnVisible = selected
+    ? primaryKeyColumnVisibility[selected.name] ?? true
+    : true;
+  const tableRecords = records;
+  const updateColumnVisibility = useCallback(
+    (fieldName: string, visible: boolean) => {
+      if (!selected) return;
+      const names = columnPreferences[selected.name] ?? tableFields.map((field) => field.name);
+      const next = visible
+        ? [...names, fieldName]
+        : names.filter((name) => name !== fieldName);
+      setColumnPreferences((preferences) => ({
+        ...preferences,
+        [selected.name]: next,
+      }));
+    },
+    [columnPreferences, selected, tableFields]
+  );
+  const updatePrimaryKeyColumnVisibility = useCallback(
+    (visible: boolean) => {
+      if (!selected) return;
+      setPrimaryKeyColumnVisibility((visibility) => ({
+        ...visibility,
+        [selected.name]: visible,
+      }));
+    },
+    [selected]
+  );
+  const moveColumn = useCallback(
+    (fieldName: string, direction: -1 | 1) => {
+      if (!selected) return;
+      const names = [...tableFields.map((field) => field.name)];
+      const position = names.indexOf(fieldName);
+      const target = position + direction;
+      if (position < 0 || target < 0 || target >= names.length) return;
+      [names[position], names[target]] = [names[target], names[position]];
+      setColumnPreferences((preferences) => ({
+        ...preferences,
+        [selected.name]: names,
+      }));
+    },
+    [selected, tableFields]
+  );
+  const beginColumnResize = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    fieldName: string,
+    defaultWidth: number
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const key = `${selected?.name ?? ""}:${fieldName}`;
+    const currentWidth =
+      columnWidths[key] ??
+      event.currentTarget.parentElement?.getBoundingClientRect().width ??
+      defaultWidth;
+    columnResizeRef.current = {
+      key,
+      startX: event.clientX,
+      startWidth: currentWidth || defaultWidth,
+    };
+    setResizingColumn(key);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const updateColumnResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const resize = columnResizeRef.current;
+    if (!resize) return;
+    const width = Math.min(600, Math.max(80, resize.startWidth + event.clientX - resize.startX));
+    setColumnWidths((widths) => ({ ...widths, [resize.key]: width }));
+  };
+  const endColumnResize = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (!columnResizeRef.current) return;
+    columnResizeRef.current = null;
+    setResizingColumn(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+  const dateFields = visibleFields.filter((field) => field.type === "datetime");
+  const calendarDisplayFields = visibleFields.filter(
+    (field) => !is_alias_field(field)
+  );
+  const resolvedCalendarField =
+    calendarField === no_layout_option
+      ? undefined
+      : dateFields.find((field) => field.name === calendarField) ?? dateFields[0];
+  const effectiveCalendarFirstDay =
+    calendarFirstDay < 0 ? 0 : calendarFirstDay;
+  const cardImageFields = visibleFields.filter(
+    (field) => field.type === "image" || field.interface === "image"
+  );
+  const cardTextFields = visibleFields.filter(
+    (field) =>
+      field.name !== selected?.primary_key &&
+      !is_alias_field(field) &&
+      (field.type === "string" || field.type === "text")
+  );
+  const resolvedCalendarDisplayField =
+    calendarDisplayField === no_layout_option
+      ? undefined
+      : calendarDisplayFields.find(
+          (field) => field.name === calendarDisplayField
+        ) ?? cardTextFields[0];
+  const resolvedCardImageField =
+    cardImageField === "none" || cardImageField === no_layout_option
+      ? undefined
+      : cardImageFields.find((field) => field.name === cardImageField) ??
+        cardImageFields[0];
+  const resolvedCardTitleFields =
+    cardTitleFieldNames === null
+      ? cardTextFields.slice(0, 1)
+      : cardTextFields.filter((field) =>
+          cardTitleFieldNames.includes(field.name)
+        );
+  const cardSubtitleFields = cardTextFields.filter(
+    (field) =>
+      !resolvedCardTitleFields.some(
+        (titleField) => titleField.name === field.name
+      )
+  );
+  const resolvedCardSubtitleFields =
+    cardSubtitleFieldNames === null
+      ? cardSubtitleFields.slice(0, 1)
+      : cardSubtitleFields.filter((field) =>
+          cardSubtitleFieldNames.includes(field.name)
+        );
+  const toggleCardTitleField = (fieldName: string, checked: boolean) => {
+    const currentNames =
+      cardTitleFieldNames ??
+      resolvedCardTitleFields.map((field) => field.name);
+    const nextNames = checked
+      ? [...currentNames, fieldName]
+      : currentNames.filter((name) => name !== fieldName);
+    setCardTitleFieldNames(nextNames);
+    setCardSubtitleFieldNames((subtitleNames) =>
+      subtitleNames === null
+        ? null
+        : subtitleNames.filter((name) => !nextNames.includes(name))
+    );
+  };
+  const toggleCardSubtitleField = (fieldName: string, checked: boolean) => {
+    const currentNames =
+      cardSubtitleFieldNames ??
+      resolvedCardSubtitleFields.map((field) => field.name);
+    setCardSubtitleFieldNames(
+      checked
+        ? [...currentNames, fieldName]
+        : currentNames.filter((name) => name !== fieldName)
+    );
+  };
+  const kanbanFields = visibleFields.filter(
+    (field) => field.type === "select" || field.type === "string" || field.type === "text"
+  );
+  const kanbanGroupField =
+    kanbanField === no_layout_option
+      ? undefined
+      : kanbanFields.find((field) => field.name === kanbanField) ?? kanbanFields[0];
+  const kanbanCardFields = visibleFields.filter(
+    (field) =>
+      field.name !== selected?.primary_key && !is_alias_field(field)
+  );
+  const kanbanResolvedTitleField =
+    kanbanTitleField === no_layout_option
+      ? undefined
+      : kanbanCardFields.find((field) => field.name === kanbanTitleField) ??
+        kanbanCardFields.find((field) => field.type === "string" || field.type === "text") ??
+        kanbanCardFields[0];
+  const kanbanResolvedTextField =
+    kanbanTextField === "none" || kanbanTextField === no_layout_option
+      ? undefined
+      : kanbanCardFields.find(
+          (field) =>
+            field.name === kanbanTextField &&
+            field.name !== kanbanResolvedTitleField?.name
+        ) ??
+        kanbanCardFields.find(
+          (field) => field.name !== kanbanResolvedTitleField?.name
+        );
+  const moveKanbanRecord = async (rowId: string, targetValue: unknown) => {
+    if (!selected || !kanbanGroupField || kanbanGroupField.readonly || kanbanUpdating) {
+      return;
+    }
+    const record = records.find(
+      (item, index) =>
+        String(item[selected.primary_key] ?? index) === rowId
+    );
+    if (!record || Object.is(record[kanbanGroupField.name], targetValue)) return;
+
+    const previousRecords = records;
+    setRecords((current) =>
+      current.map((item, index) =>
+        String(item[selected.primary_key] ?? index) === rowId
+          ? { ...item, [kanbanGroupField.name]: targetValue }
+          : item
+      )
+    );
+    setKanbanUpdating(true);
+    setKanbanDraggedRecordId(null);
+    setKanbanDropTargetKey(null);
+    try {
+      await cms_call("data_record_update", {
+        collection: selected.name,
+        id: record[selected.primary_key],
+        values: { [kanbanGroupField.name]: targetValue },
+      });
+      toast.success(`Record moved to ${String(targetValue ?? "No value")}.`);
+      await refresh(selected.name, page);
+    } catch (error) {
+      setRecords(previousRecords);
+      toast.error(error instanceof Error ? error.message : "Could not move the record.");
+    } finally {
+      setKanbanUpdating(false);
+    }
+  };
+  const mapFields = visibleFields.filter(
+    (field) => field.interface === "map" || field.type === "json"
+  );
+  const resolvedMapField =
+    mapField === no_layout_option
+      ? undefined
+      : mapFields.find((field) => field.name === mapField) ?? mapFields[0];
+  const mapPoints = useMemo(
+    () => {
+      const locationField =
+        mapField === no_layout_option
+          ? undefined
+          : fields.find(
+          (field) =>
+            !field.hidden &&
+            (field.interface === "map" || field.type === "json") &&
+            field.name === mapField
+        ) ??
+        fields.find(
+          (field) =>
+            !field.hidden &&
+            (field.interface === "map" || field.type === "json")
+        );
+      return records.flatMap((record, index) => {
+        const point = locationField ? coordinates(record[locationField.name]) : null;
+        return point ? [{ record, index, ...point }] : [];
+      });
+    },
+    [fields, mapField, records]
+  );
+  const mapPointCoordinates = useMemo(
+    () =>
+      mapPoints.map((point) => [point.longitude, point.latitude]),
+    [mapPoints]
+  );
+  const mapPointLabels = useMemo(
+    () => {
+      const displayField =
+        mapDisplayField === no_layout_option
+          ? undefined
+          : fields.find(
+          (field) => !field.hidden && field.name === mapDisplayField
+        ) ??
+        fields.find(
+          (field) =>
+            !field.hidden &&
+            field.name !== selected?.primary_key &&
+            !is_alias_field(field) &&
+            (field.type === "string" || field.type === "text")
+        );
+      return mapPoints.map((point) => {
+        const value = displayField ? point.record[displayField.name] : undefined;
+        return value == null
+          ? `#${String(point.record[selected?.primary_key ?? "id"] ?? point.index)}`
+          : String(value);
+      });
+    },
+    [fields, mapDisplayField, mapPoints, selected?.primary_key]
+  );
+  const formFields = useMemo(
+    () =>
+      fields
+        .map((field) => {
+          const effective = effective_field(field, recordValues);
+          if (!editingRecord && field.name === selected?.primary_key) {
+            return { ...effective, required: false };
+          }
+          return effective;
+        })
+        .filter(
+          (field) =>
+            !field.hidden &&
+            (!editingRecord || field.name !== selected?.primary_key) &&
+            !(
+              !editingRecord &&
+              field.name === selected?.primary_key &&
+              field.readonly
+            )
+        ),
+    [editingRecord, fields, recordValues, selected?.primary_key]
+  );
+  const editableFields = useMemo(
+    () =>
+      formFields.filter(
+        (field) => !field.readonly && !is_alias_field(field)
+      ),
+    [formFields]
+  );
+  const canCreateRecord = editableFields.length > 0 || Boolean(sortField);
+  const mediaConfig = useMemo(
+    () => ({
+      csrfToken: String(initial.csrf_token ?? ""),
+      uploadUrl: String(initial.media_upload_url ?? "/api/media/upload"),
+      apiRoot: String(initial.media_api_root ?? "/api/xhr/media"),
+    }),
+    [
+      initial.csrf_token,
+      initial.media_api_root,
+      initial.media_upload_url,
+    ]
+  );
+  const bulkFields = useMemo(
+    () =>
+      fields.filter(
+        (field) =>
+          field.name !== selected?.primary_key &&
+          !field.readonly &&
+          !field.hidden &&
+          !is_alias_field(field) &&
+          !is_computed_field(field) &&
+          field.interface !== "child_records" &&
+          field.interface !== "many_to_many_junction" &&
+          field.interface !== "reverse_relation"
+      ),
+    [fields, selected?.primary_key]
+  );
+  const selectedBulkField = bulkFields.find(
+    (field) => field.name === bulkFieldName
+  );
+  const openBulkEdit = useCallback(() => {
+    const first = bulkFields[0];
+    if (first && !selectedBulkField) {
+      setBulkFieldName(first.name);
+      setBulkValue(default_value_for_field(first));
+    }
+    setBulkEditOpen(true);
+  }, [bulkFields, selectedBulkField]);
+  const applyBulkEdit = useCallback(async () => {
+    if (!selected || !selectedBulkField || selectedRowIds.size === 0) return;
+    setBulkSaving(true);
+    try {
+      await cms_call("data_records_bulk_update", {
+        collection: selected.name,
+        ids: Array.from(selectedRowIds),
+        values: { [selectedBulkField.name]: bulkValue },
+      });
+      toast.success(
+        `Updated ${selectedRowIds.size} record${selectedRowIds.size === 1 ? "" : "s"}.`
+      );
+      setBulkEditOpen(false);
+      setSelectedRowIds(new Set());
+      await refresh(selected.name, page, search);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not update the records."
+      );
+    } finally {
+      setBulkSaving(false);
+    }
+  }, [
+    bulkValue,
+    page,
+    refresh,
+    search,
+    selected,
+    selectedBulkField,
+    selectedRowIds,
+  ]);
+
+  const applySavedView = useCallback(
+    (view: SavedView) => {
+      if (!selected) return;
+      setFilterGroup(
+        view.filters && typeof view.filters === "object"
+          ? (view.filters as FilterGroup)
+          : create_filter_group()
+      );
+      setColumnSort(
+        view.sort && typeof view.sort === "object"
+          ? (view.sort as ColumnSort)
+          : null
+      );
+      setColumnPreferences((preferences) => ({
+        ...preferences,
+        [selected.name]: Array.isArray(view.columns) ? view.columns : [],
+      }));
+      if (is_display_layout(view.layout)) {
+        setDisplayLayout(view.layout);
+      }
+    },
+    [selected]
+  );
+
+  const saveRecordOrder = useCallback(
+    async (orderedRecords: Record<string, unknown>[]) => {
+      if (!selected || !sortField || !canReorderRecords || reordering) return;
+      const previousRecords = records;
+      setRecords(orderedRecords);
+      setReordering(true);
+      try {
+        await cms_call("data_records_reorder", {
+          collection: selected.name,
+          page,
+          record_ids: orderedRecords.map((record) =>
+            String(record[selected.primary_key])
+          ),
+        });
+        toast.success("Record order updated.");
+        await refresh(selected.name, page, "");
+      } catch (error) {
+        setRecords(previousRecords);
+        toast.error(error instanceof Error ? error.message : "Could not reorder records.");
+        await refresh(selected.name, page, "");
+      } finally {
+        setReordering(false);
+        setDraggedRecordId(null);
+        setDropTargetRecordId(null);
+      }
+    },
+    [
+      canReorderRecords,
+      page,
+      records,
+      refresh,
+      reordering,
+      selected,
+      sortField,
+    ]
+  );
+
+  const moveRecord = useCallback(
+    (from: number, to: number) => {
+      if (!canReorderRecords || reordering || to < 0 || to >= records.length) return;
+      const orderedRecords = [...records];
+      const [moved] = orderedRecords.splice(from, 1);
+      orderedRecords.splice(to, 0, moved);
+      void saveRecordOrder(orderedRecords);
+    },
+    [canReorderRecords, records, reordering, saveRecordOrder]
+  );
+
+  const clearSearch = useCallback(() => {
+    setSearchInput("");
+    void refresh(selected?.name, 1, "");
+  }, [refresh, selected?.name]);
+
+  const openSidebarSection = useCallback((section: SidebarSection) => {
+    setSidebarSection(section);
+    setViewPanelCollapsed(false);
+  }, [setViewPanelCollapsed]);
+
+  const exportCurrentPage = useCallback(() => {
+    if (!selected) return;
+    const exportFields = [
+      { name: selected.primary_key },
+      ...tableFields.map((field) => ({ name: field.name })),
+    ];
+    const csv = [
+      exportFields.map((field) => csv_cell(field.name)).join(","),
+      ...records.map((record) =>
+        exportFields.map((field) => csv_cell(record[field.name])).join(",")
+      ),
+    ].join("\r\n");
+    download_text(
+      `\uFEFF${csv}`,
+      "text/csv;charset=utf-8",
+      `${selected.name}-page-${page}.csv`
+    );
+  }, [page, records, selected, tableFields]);
+
+  const exportAll = useCallback(async () => {
+    if (!selected) return;
+    setExportingAll(true);
+    try {
+      const filter = filter_group_payload(filterGroup, filterFields);
+      const result = await cms_call<{
+        rows: Record<string, unknown>[];
+        total: number;
+        capped: boolean;
+      }>("data_records_export", {
+        collection: selected.name,
+        search,
+        filter,
+        sort: columnSort?.field,
+        direction: columnSort?.direction,
+      });
+      const exportFields = [
+        { name: selected.primary_key },
+        ...tableFields.map((field) => ({ name: field.name })),
+      ];
+      const csv = [
+        exportFields.map((field) => csv_cell(field.name)).join(","),
+        ...result.rows.map((record) =>
+          exportFields.map((field) => csv_cell(record[field.name])).join(",")
+        ),
+      ].join("\r\n");
+      download_text(
+        `\uFEFF${csv}`,
+        "text/csv;charset=utf-8",
+        `${selected.name}-all.csv`
+      );
+      toast.success(
+        result.capped
+          ? `Exported the first 50,000 of ${result.total} matching records.`
+          : `Exported ${result.rows.length} matching records.`
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not export records."
+      );
+    } finally {
+      setExportingAll(false);
+    }
+  }, [
+    columnSort?.direction,
+    columnSort?.field,
+    filterFields,
+    filterGroup,
+    search,
+    selected,
+    tableFields,
+  ]);
+
+  const createPublicForm = useCallback(async () => {
+    if (!selected) return;
+    setPublicFormCreating(true);
+    try {
+      const result = await cms_call<{
+        path: string;
+        url?: string;
+        qr?: string;
+      }>("data_form_create", {
+        collection: selected.name,
+      });
+      setPublicFormUrl(result.url ?? `${window.location.origin}${result.path}`);
+      setPublicFormQr(result.qr ?? "");
+      setPublicFormOpen(true);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not create the form."
+      );
+    } finally {
+      setPublicFormCreating(false);
+    }
+  }, [selected]);
+
+  const exportSchema = useCallback(() => {
+    try {
+      download_text(
+        JSON.stringify(collection_schema(collections), null, 2),
+        "application/json;charset=utf-8",
+        "eterc-schema.json"
+      );
+      toast.success("Schema exported.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not export schema."
+      );
+    }
+  }, [collections]);
+
+  const importCsv = useCallback(
+    async (file: File) => {
+      if (!selected) return;
+      setImportingRecords(true);
+      let imported = 0;
+      try {
+        const rows = parse_csv(await file.text());
+        const [headerRow, ...dataRows] = rows;
+        if (!headerRow?.length) throw new Error("The CSV file is empty.");
+        const headers = headerRow.map((header) => header.trim());
+        if (new Set(headers).size !== headers.length) {
+          throw new Error("The CSV file contains duplicate column names.");
+        }
+
+        const fieldsByName = new Map(fields.map((field) => [field.name, field]));
+        const writableFields = headers.map((header) => {
+          if (header === selected.primary_key) return null;
+          const field = fieldsByName.get(header);
+          if (!field) {
+            throw new Error(`"${header}" is not a writable field in this collection.`);
+          }
+          return field.type === "alias" || field.readonly ? null : field;
+        }).filter((field): field is CmsField => field !== null);
+        if (writableFields.length === 0) {
+          throw new Error("The CSV must include at least one writable field.");
+        }
+
+        for (const [index, row] of dataRows.entries()) {
+          if (row.length !== headers.length) {
+            throw new Error(`CSV row ${index + 2} has the wrong number of columns.`);
+          }
+          const values = Object.fromEntries(
+            writableFields.map((field) => [
+              field.name,
+              import_field_value(field, row[headers.indexOf(field.name)]),
+            ])
+          );
+          await cms_call("data_record_create", {
+            collection: selected.name,
+            values,
+          });
+          imported += 1;
+        }
+        toast.success(`Imported ${imported} record${imported === 1 ? "" : "s"}.`);
+        await refresh(selected.name, page, search);
+      } catch (error) {
+        const reason =
+          error instanceof Error ? error.message : "The import failed.";
+        toast.error(
+          imported > 0
+            ? `Imported ${imported} records before the import stopped: ${reason}`
+            : `Could not import records: ${reason}`
+        );
+      } finally {
+        setImportingRecords(false);
+      }
+    },
+    [fields, page, refresh, search, selected]
+  );
+
+  const navbarMeta = useMemo(() => {
+    const searchControl = selected ? (
+      <ContentSearch
+        value={searchInput}
+        onChange={setSearchInput}
+        onSubmit={submitSearch}
+        onClear={clearSearch}
+        fields={filterFields}
+        filterGroup={filterGroup}
+        onAddCondition={addFilterCondition}
+        onAddGroup={addFilterGroup}
+        onChangeCondition={changeFilterCondition}
+        onRemoveNode={removeFilterNode}
+        onSetJunction={setFilterGroupJunction}
+        onReorderNodes={reorderFilterNodes}
+        placeholder={`Search ${selected.label || selected.name}...`}
+ />
+    ) : null;
+
+    if (!selected) {
+      return {
+        section: "Content",
+        title: "Content",
+        icon: <Layers className="size-4" strokeWidth={1.75} />,
+      };
+    }
+    if (viewMode === "record-form") {
+      return {
+        section: selected.label || selected.name,
+        title: editingRecord
+          ? `Editing record in ${selected.label || selected.name}`
+          : `New record in ${selected.label || selected.name}`,
+        onBack: () => setViewMode("table"),
+      };
+    }
+    return {
+      section: "Content",
+      title: selected.label || selected.name,
+      search: searchControl,
+      rightSidebar: viewMode === "table",
+      refresh: viewMode === "table"
+        ? {
+            label: "Refresh",
+            onRefresh: () => {
+              void refresh(selected.name, page, search, filterGroup, columnSort);
+            },
+            busy,
+          }
+        : undefined,
+    };
+  }, [
+    busy,
+    addFilterCondition,
+    addFilterGroup,
+    changeFilterCondition,
+    clearSearch,
+    editingRecord,
+    filterGroup,
+    columnSort,
+    page,
+    refresh,
+    removeFilterNode,
+    reorderFilterNodes,
+    search,
+    setFilterGroupJunction,
+    searchInput,
+    selected,
+    submitSearch,
+    visibleFields,
+    viewMode,
+  ]);
+
+  useSetNavbarMeta(navbarMeta);
+
+  const pageSidebar = (
+    <ContentSidebar
+      collections={collections}
+      activeName={selected?.name}
+      onSelect={selectCollection}
+      onCreate={selected && canCreateRecord ? openCreateRecord : undefined}
+      busy={busy}
+      layout="navigation"
+ />
+  );
+
+  const setRowSelected = (id: string, checked: boolean) => {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const currentRecordIds = records.map((record, index) =>
+    String(record[selected?.primary_key ?? "id"] ?? index)
+  );
+  const allRecordsSelected =
+    currentRecordIds.length > 0 &&
+    currentRecordIds.every((id) => selectedRowIds.has(id));
+  const toggleSelectAll = () => {
+    setSelectedRowIds((previous) => {
+      const next = new Set(previous);
+      for (const id of currentRecordIds) {
+        if (allRecordsSelected) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const apiReferenceAction = (
+    <Button
+      asChild
+      variant="outline"
+      size="icon"
+      className="size-8 rounded-full"
+    >
+      <Link
+        href="/api-reference"
+        title="API Reference"
+        aria-label="API Reference"
+      >
+        <SquareTerminal className="size-4" />
+      </Link>
+    </Button>
+  );
+
+  return (
+    <div className="app-page h-full min-h-0 gap-0">
+      <PageSidebarPortal>
+        {pageSidebar}
+      </PageSidebarPortal>
+
+      <PageActionsPortal>
+        {viewMode === "record-form" ? (
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="size-8 rounded-full"
+              title="Cancel"
+              aria-label="Cancel"
+              onClick={() => setViewMode("table")}
+            >
+              <ArrowLeft className="size-4" />
+            </Button>
+            {editingRecord ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="size-8 rounded-full"
+                title="Record history"
+                aria-label="Record history"
+                onClick={() => void openHistory()}
+              >
+                <History className="size-4" />
+              </Button>
+            ) : null}
+            {editingRecord ? (
+              <Button
+                type="button"
+                variant="destructive"
+                size="icon"
+                className="size-8 rounded-full"
+                title="Delete record"
+                aria-label="Delete record"
+                onClick={() => deleteRecord(editingRecord)}
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="default"
+              size="icon"
+              className="size-8 rounded-full"
+              title={recordSaving ? "Saving..." : "Save record"}
+              aria-label={recordSaving ? "Saving..." : "Save record"}
+              disabled={recordSaving}
+              onClick={saveRecord}
+            >
+              {recordSaving ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Check className="size-4" strokeWidth={2.5} />
+              )}
+            </Button>
+            {apiReferenceAction}
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5">
+            {selectedRowIds.size > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={openBulkEdit}
+              >
+                <Pencil className="size-3.5" />
+                Edit
+              </Button>
+            ) : null}
+            {selectedRowIds.size > 0 ? (
+              <Button
+                type="button"
+                variant="destructive"
+                size="icon"
+                className="size-8 rounded-full"
+                title={`Delete ${selectedRowIds.size} selected record${selectedRowIds.size === 1 ? "" : "s"}`}
+                aria-label={`Delete ${selectedRowIds.size} selected record${selectedRowIds.size === 1 ? "" : "s"}`}
+                onClick={deleteSelected}
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            ) : null}
+            {apiReferenceAction}
+          </div>
+        )}
+      </PageActionsPortal>
+
+      <div className="mb-1 shrink-0 md:hidden">
+        <ContentSidebar
+          collections={collections}
+          activeName={selected?.name}
+          onSelect={selectCollection}
+          onCreate={selected && canCreateRecord ? openCreateRecord : undefined}
+          busy={busy}
+ />
+      </div>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {!selected ? (
+            <div className="py-16 text-center">
+              <EmptyState
+                icon={<Layers className="size-5" />}
+                title={collections.length === 0 ? "No collections yet" : "Select a collection"}
+
+                action={
+                  <Button asChild className="rounded-lg">
+                    <Link href="/admin/data">
+                      <Database className="size-4" />
+                      Open
+                    </Link>
+                  </Button>
+                }
+ />
+            </div>
+          ) : viewMode === "record-form" ? (
+ /* RECORD FORM WORKING AREA */
+            <div className="app-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto">
+              <div className="w-full space-y-6">
+                {formFields.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    This collection has no fields. Go to Data Studio to add columns.
+                  </p>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        void saveRecord();
+                    }}
+                    className="space-y-5"
+                  >
+                    <CmsFieldForm
+                        fields={formFields}
+                        values={recordValues}
+                        collections={collections}
+                        parentCollection={selected?.name}
+                        parentId={
+                          editingRecord?.[selected?.primary_key ?? "id"] as
+                            | string
+                            | number
+                            | undefined
+                        }
+                        media={{
+                          csrfToken: String(initial.csrf_token ?? ""),
+                          uploadUrl: String(
+                            initial.media_upload_url ?? "/api/media/upload"
+                          ),
+                          apiRoot: String(
+                            initial.media_api_root ?? "/api/xhr/media"
+                          ),
+                        }}
+                        onChange={(name, value) =>
+                          setRecordValues((values) => ({
+                            ...values,
+                            [name]: value,
+                          }))
+                        }
+ />
+
+                    {/* Clean bottom buttons for form */}
+                    <div className="flex items-center justify-between pt-6 border-t border-border">
+                        <div className="flex items-center gap-2">
+                          {editingRecord ? (
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              className="rounded-lg"
+                              onClick={() => deleteRecord(editingRecord)}
+                            >
+                              <Trash2 className="size-4" />
+                              Delete
+                            </Button>
+                          ) : null}
+                          <BusyButton
+                            type="submit"
+                            busy={recordSaving}
+                            className="rounded-lg"
+                          >
+                            <Check className="size-4" />
+                            {editingRecord ? "Save" : "Create"}
+                          </BusyButton>
+                        </div>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </div>
+          ) : (
+ /* TABLE WORKING AREA */
+            <div
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1 flex-col",
+                displayLayout === "map"
+                  ? "gap-0"
+                  : displayLayout === "cards"
+                    ? "gap-1"
+                    : "gap-4"
+              )}
+            >
+              {displayLayout === "table" ? (
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+                <div
+                  className={cn(
+                    "app-scrollbar overflow-auto [scrollbar-gutter:stable]",
+                    records.length === 0 ? "shrink-0" : "min-h-0 flex-1"
+                  )}
+                >
+                  <table className="w-full min-w-full table-fixed text-left text-sm">
+                    <thead className="sticky top-0 z-10 bg-surface-subtle">
+                      <tr className="border-b border-border text-xs font-semibold text-foreground">
+                        {manualOrderingActive ? (
+                          <th className={cn("relative w-9 px-1 py-3", table_column_divider)}>
+                            <span className="sr-only">Reorder</span>
+                          </th>
+                        ) : null}
+                        <th className={cn("relative w-10 px-3 py-3 text-center", table_column_divider)}>
+                          <Checkbox
+                            checked={allRecordsSelected}
+                            onCheckedChange={toggleSelectAll}
+                            aria-label="Select all rows"
+                            className="size-4 border-2"
+ />
+                        </th>
+                        {primaryKeyColumnVisible ? <th
+                          className={cn("relative px-3 py-3 font-mono", table_column_divider)}
+                          style={{
+                            width: columnWidths[`${selected.name}:${selected.primary_key}`] ?? 140,
+                          }}
+                        >
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                className="group inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-inherit transition-colors hover:bg-muted"
+                                aria-label={`Column options for ${selected.primary_key || "id"}`}
+                              >
+                                {selected.primary_key || "id"}
+                                <ArrowUp className="size-3 opacity-0 transition-opacity group-hover:opacity-70 group-focus-visible:opacity-70" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="start">
+                              <DropdownMenuItem
+                                onSelect={() => updatePrimaryKeyColumnVisibility(false)}
+                              >
+                                <EyeOff />
+                                Hide Field
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                          <ColumnResizeHandle
+                            label={selected.primary_key || "id"}
+                            active={resizingColumn === `${selected.name}:${selected.primary_key}`}
+                            onPointerDown={(event) =>
+                              beginColumnResize(event, selected.primary_key, 140)
+                            }
+                            onPointerMove={updateColumnResize}
+                            onPointerUp={endColumnResize}
+ />
+                        </th> : null}
+                        {tableFields.map((field) => (
+                          <th
+                            key={field.name}
+                            className={cn(
+                              "relative px-3 py-3 whitespace-nowrap",
+                              table_column_divider,
+                              columnAlignments[field.name] === "center" && "text-center",
+                              columnAlignments[field.name] === "right" && "text-right"
+                            )}
+                            style={{
+                              width: columnWidths[`${selected.name}:${field.name}`] ?? 180,
+                            }}
+                          >
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <button
+                                  type="button"
+                                  className="group inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-inherit transition-colors hover:bg-muted"
+                                  aria-label={`Column options for ${field.label || field.name}`}
+                                >
+                                  {field.label || field.name}
+                                  {filter_conditions(filterGroup).some(
+                                    (condition) => condition.field === field.name
+                                  ) ? (
+                                    <Filter
+                                      className="size-3 text-primary"
+                                      aria-label="Filtered"
+ />
+                                  ) : null}
+                                  {columnSort?.field === field.name ? (
+                                    columnSort.direction === "asc"
+                                      ? <ArrowUpAZ className="size-3.5" />
+                                      : <ArrowDownAZ className="size-3.5" />
+                                  ) : (
+                                    <ArrowUp className="size-3 opacity-0 transition-opacity group-hover:opacity-70 group-focus-visible:opacity-70" />
+                                  )}
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="start">
+                                <DropdownMenuItem onSelect={() => applyColumnSort({ field: field.name, direction: "asc" })}>
+                                  <ArrowUpAZ />
+                                  Sort Ascending
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => applyColumnSort({ field: field.name, direction: "desc" })}>
+                                  <ArrowDownAZ />
+                                  Sort Descending
+                                </DropdownMenuItem>
+                                {columnSort?.field === field.name ? (
+                                  <DropdownMenuItem onSelect={() => applyColumnSort(null)}>
+                                    Clear Sort
+                                  </DropdownMenuItem>
+                                ) : null}
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem onSelect={() => setColumnAlignments((alignments) => ({ ...alignments, [field.name]: "left" }))}>
+                                  <AlignLeft />
+                                  Left Align
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => setColumnAlignments((alignments) => ({ ...alignments, [field.name]: "center" }))}>
+                                  <AlignCenter />
+                                  Center Align
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => setColumnAlignments((alignments) => ({ ...alignments, [field.name]: "right" }))}>
+                                  <AlignRight />
+                                  Right Align
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  disabled={tableFields[0]?.name === field.name}
+                                  onSelect={() => moveColumn(field.name, -1)}
+                                >
+                                  <ChevronLeft />
+                                  Move Column Left
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  disabled={tableFields[tableFields.length - 1]?.name === field.name}
+                                  onSelect={() => moveColumn(field.name, 1)}
+                                >
+                                  <ChevronRight />
+                                  Move Column Right
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  disabled={tableFields.length <= 1}
+                                  onSelect={() => updateColumnVisibility(field.name, false)}
+                                >
+                                  <EyeOff />
+                                  Hide Field
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                            <ColumnResizeHandle
+                              label={field.label || field.name}
+                              active={resizingColumn === `${selected.name}:${field.name}`}
+                              onPointerDown={(event) =>
+                                beginColumnResize(event, field.name, 180)
+                              }
+                              onPointerMove={updateColumnResize}
+                              onPointerUp={endColumnResize}
+ />
+                          </th>
+                        ))}
+                        <th className="sticky right-0 z-20 p-0">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                className="absolute right-0 top-1/2 grid size-8 -translate-y-1/2 place-items-center text-muted-foreground transition-colors hover:text-foreground"
+                                aria-label="Add a column"
+                                title="Add a column"
+                              >
+                                <Plus className="size-4" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="max-h-72 overflow-y-auto">
+                              {!primaryKeyColumnVisible ? (
+                                <DropdownMenuItem
+                                  onSelect={() => updatePrimaryKeyColumnVisibility(true)}
+                                >
+                                  {selected.primary_key || "id"}
+                                </DropdownMenuItem>
+                              ) : null}
+                              {availableTableFields.length === 0 ? (
+                                primaryKeyColumnVisible ? (
+                                  <DropdownMenuItem disabled>All fields are hidden or already shown</DropdownMenuItem>
+                                ) : null
+                              ) : availableTableFields.map((field) => {
+                                const isVisible = tableFields.some((item) => item.name === field.name);
+                                return (
+                                  <DropdownMenuItem
+                                    key={field.name}
+                                    disabled={isVisible}
+                                    onSelect={() => updateColumnVisibility(field.name, true)}
+                                  >
+                                    {field.label || field.name}
+                                    {isVisible ? <span className="ml-auto text-xs text-muted-foreground">Shown</span> : null}
+                                  </DropdownMenuItem>
+                                );
+                              })}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {records.length === 0 ? null : (
+                        tableRecords.map((record) => {
+                          const index = records.indexOf(record);
+                          const rowId = String(record[selected.primary_key] ?? index);
+                          const isSelected = selectedRowIds.has(rowId);
+                          return (
+                            <tr
+                              key={rowId}
+                              className={cn(
+                                "border-b border-border transition-colors last:border-b-0 cursor-pointer hover:bg-foreground/10 dark:hover:bg-muted/80",
+                                isSelected && "bg-muted/70 hover:bg-muted",
+                                dropTargetRecordId === rowId &&
+                                  draggedRecordId !== rowId &&
+                                  "border-t-2 border-t-primary",
+                                draggedRecordId === rowId && "opacity-60"
+                              )}
+                              onDragOver={(event) => {
+                                if (!canReorderRecords || reordering || !draggedRecordId) return;
+                                event.preventDefault();
+                                event.dataTransfer.dropEffect = "move";
+                                setDropTargetRecordId(rowId);
+                              }}
+                              onDrop={(event) => {
+                                event.preventDefault();
+                                if (!canReorderRecords || reordering || !draggedRecordId) return;
+                                const from = records.findIndex(
+                                  (item, itemIndex) =>
+                                    String(item[selected.primary_key] ?? itemIndex) === draggedRecordId
+                                );
+                                const to = records.findIndex(
+                                  (item, itemIndex) =>
+                                    String(item[selected.primary_key] ?? itemIndex) === rowId
+                                );
+                                setDraggedRecordId(null);
+                                setDropTargetRecordId(null);
+                                if (from >= 0 && to >= 0 && from !== to) moveRecord(from, to);
+                              }}
+                              onClick={() => openEditRecord(record)}
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setRecordContextMenu({
+                                  x: Math.min(event.clientX, window.innerWidth - 200),
+                                  y: Math.min(event.clientY, window.innerHeight - 190),
+                                  record,
+                                  rowId,
+                                  index,
+                                });
+                              }}
+                            >
+                              {manualOrderingActive ? (
+                                <td
+                                  className="px-1 py-2 text-center"
+                                  onClick={(event) => event.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    draggable={canReorderRecords && !reordering}
+                                    disabled={!canReorderRecords || reordering}
+                                    aria-label={`Drag to reorder record ${rowId}`}
+                                    title={
+                                      canReorderRecords
+                                        ? "Drag to reorder"
+                                        : "Clear search to reorder"
+                                    }
+                                    onDragStart={(event) => {
+                                      event.stopPropagation();
+                                      event.dataTransfer.effectAllowed = "move";
+                                      event.dataTransfer.setData("text/plain", rowId);
+                                      setDraggedRecordId(rowId);
+                                    }}
+                                    onDragEnd={() => {
+                                      setDraggedRecordId(null);
+                                      setDropTargetRecordId(null);
+                                    }}
+                                    className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    <GripVertical className="size-4" />
+                                  </button>
+                                </td>
+                              ) : null}
+                              <td
+                                className="px-3 py-3 text-center"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <Checkbox
+                                  checked={isSelected}
+                                  onCheckedChange={(checked) =>
+                                    setRowSelected(rowId, checked === true)
+                                  }
+                                  aria-label={`Select row ${rowId}`}
+                                  className="size-4 border-2"
+ />
+                              </td>
+                              {primaryKeyColumnVisible ? <td
+                                className="px-3 py-3 font-mono text-xs text-muted-foreground"
+                                style={{
+                                  width: columnWidths[`${selected.name}:${selected.primary_key}`] ?? 140,
+                                }}
+                              >
+                                {String(record[selected.primary_key] ?? "—")}
+                              </td> : null}
+                              {tableFields.map((field) => {
+                                const value = record[field.name];
+                                return (
+                                  <td
+                                    key={field.name}
+                                    className={cn(
+                                      "min-w-0 px-3 py-3",
+                                      columnAlignments[field.name] === "center" && "text-center",
+                                      columnAlignments[field.name] === "right" && "text-right"
+                                    )}
+                                    style={{
+                                      width: columnWidths[`${selected.name}:${field.name}`] ?? 180,
+                                    }}
+                                  >
+                                    <div className="flex items-center gap-1">
+                                      {field.display_options.prefix ? (
+                                        <span>{field.display_options.prefix}</span>
+                                      ) : null}
+                                      <FieldValueDisplay
+                                        field={field}
+                                        value={value}
+                                        userLabel={
+                                          userLabels[String(Number(value))] ??
+                                          userLabels[String(value)]
+                                        }
+ />
+                                      {field.display_options.suffix ? (
+                                        <span>{field.display_options.suffix}</span>
+                                      ) : null}
+                                    </div>
+                                  </td>
+                                );
+                              })}
+                              <td className="sticky right-0 z-10 p-0" />
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {records.length === 0 ? (
+                  <div className="flex min-h-0 flex-1 items-center justify-center bg-transparent p-6">
+                    <EmptyState
+                      icon={<Table2 className="size-5" strokeWidth={1.75} />}
+                      title={search ? "No records match your search" : "No records yet"}
+
+                      action={
+                        search ? (
+                          <Button
+                            variant="outline"
+                            onClick={() => {
+                              setSearchInput("");
+                              void refresh(selected?.name, 1, "");
+                            }}
+                          >
+                            Clear
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            onClick={openCreateRecord}
+                            disabled={!canCreateRecord}
+                          >
+                            <Plus className="size-4" />
+                            Create
+                          </Button>
+                        )
+                      }
+ />
+                  </div>
+                ) : null}
+
+                {/* Table Bottoms: Pagination */}
+                {pages > 1 ? (
+                  <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
+                    <span>
+                      Page {page} of {pages} ({total} records)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-xs"
+                        disabled={page <= 1 || busy}
+                        onClick={() => refresh(selected?.name, page - 1)}
+                      >
+                        <ChevronLeft className="size-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-xs"
+                        disabled={page >= pages || busy}
+                        onClick={() => refresh(selected?.name, page + 1)}
+                      >
+                        <ChevronRight className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+              ) : displayLayout === "cards" ? (
+                <>
+                <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1">
+                  <button
+                    type="button"
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 text-sm transition-colors",
+                      allRecordsSelected
+                        ? "text-primary"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                    aria-pressed={allRecordsSelected}
+                    onClick={toggleSelectAll}
+                  >
+                    <CircleCheck
+                      className="size-4 shrink-0"
+                      aria-hidden="true"
+ />
+                    All
+                  </button>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      className="inline-flex cursor-pointer items-center justify-center rounded-md p-1 text-muted-foreground transition-colors hover:text-foreground"
+                      title={`Card size: ${cardSize}. Change card size`}
+                      aria-label={`Card size: ${cardSize}. Change card size`}
+                      onClick={() =>
+                        setCardSize((size) =>
+                          size === "small"
+                            ? "medium"
+                            : size === "medium"
+                              ? "large"
+                              : size === "large"
+                                ? "extra-large"
+                                : "small"
+                        )
+                      }
+                    >
+                      <LayoutGrid className="size-4" />
+                    </button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          className="cursor-pointer px-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                          aria-label="Choose sort field"
+                        >
+                          {cardSortFields.find(
+                            (field) => field.name === columnSort?.field
+                          )?.label ?? defaultCardSortField?.label ?? "Sort by"}
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {cardSortFields.map((field) => (
+                          <DropdownMenuItem
+                            key={field.name}
+                            onSelect={() =>
+                              applyColumnSort({
+                                field: field.name,
+                                direction: columnSort?.direction ?? "asc",
+                              })
+                            }
+                          >
+                            {columnSort?.field === field.name ? (
+                              <Check />
+                            ) : null}
+                            {field.label}
+                          </DropdownMenuItem>
+                        ))}
+                        {columnSort ? (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem onSelect={() => applyColumnSort(null)}>
+                              Clear sort
+                            </DropdownMenuItem>
+                          </>
+                        ) : null}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <button
+                      type="button"
+                      className="inline-flex cursor-pointer items-center justify-center rounded-md p-1 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label={
+                        columnSort?.direction === "desc"
+                          ? "Sort ascending"
+                          : "Sort descending"
+                      }
+                      title={
+                        columnSort?.direction === "desc"
+                          ? "Sort ascending"
+                          : "Sort descending"
+                      }
+                      disabled={!columnSort}
+                      onClick={() => {
+                        if (!columnSort) return;
+                        applyColumnSort({
+                          ...columnSort,
+                          direction:
+                            columnSort.direction === "asc" ? "desc" : "asc",
+                        });
+                      }}
+                    >
+                      {columnSort?.direction === "desc" ? (
+                        <ArrowDownAZ className="size-4" />
+                      ) : (
+                        <ArrowUpAZ className="size-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div
+                  className={cn(
+                    "grid items-start gap-4",
+                    cardSize === "small"
+                      ? "grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 2xl:grid-cols-9"
+                      : cardSize === "medium"
+                        ? "grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 2xl:grid-cols-8"
+                        : cardSize === "large"
+                          ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5"
+                          : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4"
+                  )}
+                >
+                  {records.map((record, index) => {
+                    const rowId = String(record[selected.primary_key] ?? index);
+                    const imageValue = resolvedCardImageField
+                      ? record[resolvedCardImageField.name]
+                      : undefined;
+                    const imageUrl =
+                      typeof imageValue === "string" ? imageValue : "";
+                    return (
+                      <article
+                        key={rowId}
+                        className="group/card relative min-w-0"
+                      >
+                        <button
+                          type="button"
+                          aria-label={`${selectedRowIds.has(rowId) ? "Deselect" : "Select"} record ${rowId}`}
+                          aria-pressed={selectedRowIds.has(rowId)}
+                          onClick={() =>
+                            setRowSelected(rowId, !selectedRowIds.has(rowId))
+                          }
+                          className={cn(
+                            "absolute left-2 top-2 z-10 grid size-5 place-items-center rounded-full border-2 bg-background/90 transition-[opacity,color,background-color,border-color]",
+                            selectedRowIds.has(rowId)
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border text-transparent opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 hover:border-foreground"
+                          )}
+                        >
+                          {selectedRowIds.has(rowId) ? (
+                            <Check className="size-3.5" strokeWidth={2.5} />
+                          ) : null}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditRecord(record)}
+                          aria-label={`Edit record ${rowId}`}
+                          className="group block w-full min-w-0 text-left focus-visible:rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
+                          <div className="relative aspect-square overflow-hidden rounded-xl bg-border">
+                            <div className="absolute inset-0 grid place-items-center text-muted-foreground">
+                              <Box className="size-8" strokeWidth={1.5} />
+                            </div>
+                            {imageUrl ? (
+                              <>
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={imageUrl}
+                                  alt={resolvedCardImageField?.label || resolvedCardImageField?.name || "Record image"}
+                                  loading="lazy"
+                                  onError={(event) => {
+                                    event.currentTarget.style.display = "none";
+                                  }}
+                                  className="absolute inset-0 size-full object-cover"
+ />
+                              </>
+                            ) : null}
+                          </div>
+                          {resolvedCardTitleFields.length > 0 ||
+                          resolvedCardSubtitleFields.length > 0 ? (
+                            <div className="min-w-0 space-y-1.5 overflow-hidden pt-1.5">
+                              {resolvedCardTitleFields.length > 0 ? (
+                                <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs [&_*]:!text-foreground">
+                                  {resolvedCardTitleFields.map((field, fieldIndex) => (
+                                    <Fragment key={field.name}>
+                                      {fieldIndex > 0 ? (
+                                        <span className="shrink-0 text-muted-foreground">·</span>
+                                      ) : null}
+                                      <span className="min-w-0 truncate">
+                                        <FieldValueDisplay
+                                          field={field}
+                                          value={record[field.name]}
+                                          userLabel={userLabels[String(record[field.name])]}
+ />
+                                      </span>
+                                    </Fragment>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {resolvedCardSubtitleFields.length > 0 ? (
+                                <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs text-muted-foreground">
+                                  {resolvedCardSubtitleFields.map((field, fieldIndex) => (
+                                    <Fragment key={field.name}>
+                                      {fieldIndex > 0 ? (
+                                        <span className="shrink-0">·</span>
+                                      ) : null}
+                                      <span className="min-w-0 truncate">
+                                        <FieldValueDisplay
+                                          field={field}
+                                          value={record[field.name]}
+                                          userLabel={userLabels[String(record[field.name])]}
+ />
+                                      </span>
+                                    </Fragment>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <p className="truncate pt-1.5 font-mono text-xs text-muted-foreground">
+                              #{rowId}
+                            </p>
+                          )}
+                        </button>
+                      </article>
+                    );
+                  })}
+                  {records.length === 0 ? <p className="col-span-full py-12 text-center text-sm text-muted-foreground">No records to display.</p> : null}
+                </div>
+                </>
+              ) : displayLayout === "calendar" ? (
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+                  {dateFields.length === 0 || !resolvedCalendarField ? (
+                    <p className="p-8 text-center text-sm text-muted-foreground">
+                      {dateFields.length === 0
+                        ? "Add a date/time field to this collection to use the calendar layout."
+                        : "Select a start date field in Layout Options to use the calendar layout."}
+                    </p>
+                  ) : (() => {
+                    const selectedDateField = resolvedCalendarField.name;
+                    const selectedEndField = dateFields.find(
+                      (field) => field.name === calendarEndField
+                    )?.name;
+                    const titleField = resolvedCalendarDisplayField;
+                    const startOfPeriod = new Date(calendarMonth);
+                    if (calendarView === "month") {
+                      startOfPeriod.setDate(1);
+                      startOfPeriod.setDate(
+                        startOfPeriod.getDate() -
+                          ((startOfPeriod.getDay() - effectiveCalendarFirstDay + 7) % 7)
+                      );
+                    } else if (calendarView === "week") {
+                      startOfPeriod.setDate(
+                        startOfPeriod.getDate() -
+                          ((startOfPeriod.getDay() - effectiveCalendarFirstDay + 7) % 7)
+                      );
+                    }
+                    startOfPeriod.setHours(0, 0, 0, 0);
+                    const dayCount =
+                      calendarView === "month"
+                        ? 42
+                        : calendarView === "week"
+                          ? 7
+                          : 1;
+                    const days = Array.from({ length: dayCount }, (_, index) => {
+                      const date = new Date(startOfPeriod);
+                      date.setDate(startOfPeriod.getDate() + index);
+                      return date;
+                    });
+                    const dayKey = (date: Date) =>
+                      `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+                    const recordsByDay = new Map<
+                      string,
+                      { record: Record<string, unknown>; index: number }[]
+                    >();
+                    const listRecords: {
+                      record: Record<string, unknown>;
+                      index: number;
+                      date: Date;
+                    }[] = [];
+                    records.forEach((record, index) => {
+                      const rawDate = record[selectedDateField];
+                      if (rawDate === null || rawDate === undefined || rawDate === "") return;
+                      const date = parse_calendar_date(rawDate);
+                      if (!date) return;
+                      date.setHours(0, 0, 0, 0);
+                      const rawEndDate = selectedEndField
+                        ? record[selectedEndField]
+                        : undefined;
+                      const parsedEndDate = parse_calendar_date(rawEndDate) ?? date;
+                      const endDate = new Date(
+                        parsedEndDate
+                      );
+                      endDate.setHours(0, 0, 0, 0);
+                      listRecords.push({ record, index, date });
+                      for (
+                        const eventDate = new Date(date);
+                        eventDate <= endDate && eventDate.getTime() - date.getTime() <= 366 * 86400000;
+                        eventDate.setDate(eventDate.getDate() + 1)
+                      ) {
+                        const key = dayKey(eventDate);
+                        recordsByDay.set(key, [
+                          ...(recordsByDay.get(key) ?? []),
+                          { record, index },
+                        ]);
+                      }
+                    });
+                    const weekdayLabels = Array.from({ length: 7 }, (_, index) => {
+                      const day = (effectiveCalendarFirstDay + index) % 7;
+                      return new Intl.DateTimeFormat(undefined, {
+                        weekday: "short",
+                      }).format(new Date(2024, 0, 7 + day));
+                    });
+                    const periodLabel =
+                      calendarView === "day"
+                        ? calendarMonth.toLocaleDateString(undefined, {
+                            weekday: "long",
+                            month: "long",
+                            day: "numeric",
+                            year: "numeric",
+                          })
+                        : calendarView === "week"
+                          ? `${days[0].toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${days[6].toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`
+                          : calendarMonth.toLocaleDateString(undefined, {
+                              month: "long",
+                              year: "numeric",
+                            });
+                    const shiftCalendar = (direction: -1 | 1, jump = false) => {
+                      const next = new Date(calendarMonth);
+                      if (jump) {
+                        next.setFullYear(next.getFullYear() + direction);
+                      } else if (calendarView === "month") {
+                        next.setMonth(next.getMonth() + direction, 1);
+                      } else {
+                        next.setDate(
+                          next.getDate() +
+                            direction * (calendarView === "week" ? 7 : 1)
+                        );
+                      }
+                      setCalendarMonth(next);
+                    };
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-3 py-2 sm:px-4">
+                          <div className="flex items-center gap-1">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="Previous year"
+                              title="Previous year"
+                              onClick={() => shiftCalendar(-1, true)}
+                            >
+                              <ChevronsLeft className="size-4" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`Previous ${calendarView}`}
+                              onClick={() => shiftCalendar(-1)}
+                            >
+                              <ChevronLeft className="size-4" />
+                            </Button>
+                            <button
+                              type="button"
+                              className="h-8 rounded-md px-3 text-sm font-normal text-foreground transition-colors hover:bg-muted"
+                              onClick={() => setCalendarMonth(new Date())}
+                            >
+                              Today
+                            </button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`Next ${calendarView}`}
+                              onClick={() => shiftCalendar(1)}
+                            >
+                              <ChevronRight className="size-4" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="Next year"
+                              title="Next year"
+                              onClick={() => shiftCalendar(1, true)}
+                            >
+                              <ChevronsRight className="size-4" />
+                            </Button>
+                          </div>
+                          <h2 className="text-sm font-semibold">{periodLabel}</h2>
+                          <div className="flex items-center gap-1" aria-label="Calendar view">
+                            {(["month", "week", "day", "list"] as const).map((view) => (
+                              <button
+                                key={view}
+                                type="button"
+                                aria-pressed={calendarView === view}
+                                onClick={() => setCalendarView(view)}
+                                className={cn(
+                                  "h-8 rounded-md px-3 text-sm capitalize transition-colors hover:bg-muted",
+                                  calendarView === view
+                                    ? "font-semibold text-foreground"
+                                    : "font-normal text-muted-foreground"
+                                )}
+                              >
+                                {view}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {calendarView === "list" ? (
+                          <div className="min-h-0 flex-1 divide-y divide-border overflow-y-auto bg-background">
+                            {listRecords
+                              .sort((left, right) => left.date.getTime() - right.date.getTime())
+                              .map(({ record, index, date }) => {
+                                const rowId = String(record[selected.primary_key] ?? index);
+                                return (
+                                  <button
+                                    key={rowId}
+                                    type="button"
+                                    onClick={() => openEditRecord(record)}
+                                    className="flex w-full items-center gap-4 px-4 py-3 text-left transition-colors hover:bg-surface-subtle"
+                                  >
+                                    <time
+                                      dateTime={date.toISOString()}
+                                      className="w-28 shrink-0 text-xs text-muted-foreground"
+                                    >
+                                      {date.toLocaleDateString(undefined, {
+                                        month: "short",
+                                        day: "numeric",
+                                        year: "numeric",
+                                      })}
+                                    </time>
+                                    <span className="min-w-0 truncate text-sm font-medium">
+                                      {titleField
+                                        ? <FieldValueDisplay field={titleField} value={record[titleField.name]} userLabel={userLabels[String(record[titleField.name])]} />
+                                        : `#${rowId}`}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            {listRecords.length === 0 ? (
+                              <p className="p-8 text-center text-sm text-muted-foreground">
+                                No records have a date in this field.
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <>
+                            <div className={cn(
+                              "grid border-b border-border bg-muted/30 text-center text-xs font-medium text-muted-foreground",
+                              calendarView === "day" ? "grid-cols-1" : "grid-cols-7"
+                            )}>
+                              {(calendarView === "day"
+                                ? [weekdayLabels[calendarMonth.getDay()]]
+                                : weekdayLabels
+                              ).map((day) => (
+                                <div key={day} className="py-2">{day}</div>
+                              ))}
+                            </div>
+                            <div
+                              className={cn(
+                                "grid min-h-0",
+                                calendarView === "month"
+                                  ? "grid-cols-7"
+                                  : calendarView === "week"
+                                    ? "grid-cols-7"
+                                    : "grid-cols-1"
+                              )}
+                            >
+                              {days.map((date) => {
+                                const key = dayKey(date);
+                                const dayRecords = recordsByDay.get(key) ?? [];
+                                const recordOffset =
+                                  (calendarRecordOffsets[key] ?? 0) % Math.max(dayRecords.length, 1);
+                                const visibleRecord = dayRecords[recordOffset];
+                                const inMonth =
+                                  date.getMonth() === calendarMonth.getMonth();
+                                const today =
+                                  date.toDateString() === new Date().toDateString();
+                                return (
+                                  <div
+                                    key={key}
+                                    className={cn(
+                                      "min-h-20 overflow-hidden border-b border-r border-border p-1.5 last:border-r-0 sm:min-h-20 sm:p-2",
+                                      !inMonth &&
+                                        calendarView === "month" &&
+                                        "bg-muted/20 text-muted-foreground/60",
+                                      today && "bg-muted-foreground/20",
+                                    )}
+                                  >
+                                    <button
+                                      type="button"
+                                      aria-label={`Show ${date.toLocaleDateString()}`}
+                                      onClick={() => {
+                                        setCalendarMonth(date);
+                                        setCalendarView("day");
+                                      }}
+                                      className={cn(
+                                        "mb-1 flex h-6 w-full items-center justify-end px-1.5 text-xs",
+                                        today && "font-semibold text-foreground"
+                                      )}
+                                    >
+                                      {date.getDate()}
+                                    </button>
+                                    <div className="space-y-1">
+                                      {visibleRecord ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditRecord(visibleRecord.record)}
+                                          className="block w-full truncate rounded-md bg-primary/10 px-1.5 py-1 text-left text-xs text-foreground hover:bg-primary/20"
+                                        >
+                                          {titleField
+                                            ? <FieldValueDisplay field={titleField} value={visibleRecord.record[titleField.name]} userLabel={userLabels[String(visibleRecord.record[titleField.name])]} />
+                                            : `#${String(visibleRecord.record[selected.primary_key] ?? visibleRecord.index)}`}
+                                        </button>
+                                      ) : null}
+                                      {dayRecords.length > 1 ? (
+                                        <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
+                                          <button
+                                            type="button"
+                                            aria-label={`Previous record on ${date.toLocaleDateString()}`}
+                                            className="rounded px-1 hover:bg-muted hover:text-foreground"
+                                            onClick={() =>
+                                              setCalendarRecordOffsets((offsets) => ({
+                                                ...offsets,
+                                                [key]:
+                                                  (recordOffset - 1 + dayRecords.length) %
+                                                  dayRecords.length,
+                                              }))
+                                            }
+                                          >
+                                            <ChevronLeft className="size-3" aria-hidden="true" />
+                                          </button>
+                                          <span>
+                                            {recordOffset + 1}/{dayRecords.length}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            aria-label={`Next record on ${date.toLocaleDateString()}`}
+                                            className="rounded px-1 hover:bg-muted hover:text-foreground"
+                                            onClick={() =>
+                                              setCalendarRecordOffsets((offsets) => ({
+                                                ...offsets,
+                                                [key]: (recordOffset + 1) % dayRecords.length,
+                                              }))
+                                            }
+                                          >
+                                            <ChevronRight className="size-3" aria-hidden="true" />
+                                          </button>
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              ) : displayLayout === "kanban" ? (
+                (() => {
+                  const groupField = kanbanGroupField;
+                  const groups = new Map<
+                    string,
+                    {
+                      label: string;
+                      value: unknown;
+                      records: { record: Record<string, unknown>; index: number }[];
+                    }
+                  >();
+                  const configuredChoices = groupField
+                    ? field_choices(groupField)
+                    : [];
+                  for (const choice of configuredChoices) {
+                    const key = String(choice.value);
+                    groups.set(key, {
+                      label: choice.text,
+                      value: choice.value,
+                      records: [],
+                    });
+                  }
+                  records.forEach((record, index) => {
+                    const rawValue = groupField ? record[groupField.name] : undefined;
+                    const key =
+                      rawValue === null || rawValue === undefined || rawValue === ""
+                        ? "__no_value__"
+                        : String(rawValue);
+                    const configuredChoice = configuredChoices.find(
+                      (choice) => String(choice.value) === key
+                    );
+                    const label = configuredChoice?.text ?? (key === "__no_value__" ? "No value" : key);
+                    const group = groups.get(key) ?? {
+                      label,
+                      value: rawValue ?? null,
+                      records: [],
+                    };
+                    group.records.push({ record, index });
+                    groups.set(key, group);
+                  });
+                  const columns = Array.from(groups.entries()).map(([key, group]) => ({
+                    key,
+                    label: group.label,
+                    value: group.value,
+                    records: group.records,
+                  }));
+                  return !groupField ? (
+                    <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">Select a grouping field in Layout Options to use Kanban.</p>
+                  ) : (
+                    <div className="min-h-0 flex-1 overflow-x-auto pt-3">
+                      <div className="flex h-full w-max flex-col">
+                        <div className="flex min-h-0 flex-1 items-stretch">
+                          {columns.map(({ key, label, value, records: groupRecords }, index) => (
+                            <Fragment key={key}>
+                              <section
+                          onDragOver={(event) => {
+                            if (!kanbanGroupField.readonly && kanbanDraggedRecordId) {
+                              event.preventDefault();
+                              event.dataTransfer.dropEffect = "move";
+                              setKanbanDropTargetKey(key);
+                            }
+                          }}
+                          onDragLeave={(event) => {
+                            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                              setKanbanDropTargetKey((current) => current === key ? null : current);
+                            }
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault();
+                            const rowId =
+                              kanbanDraggedRecordId ||
+                              event.dataTransfer.getData("text/plain");
+                            setKanbanDropTargetKey(null);
+                            if (rowId) void moveKanbanRecord(rowId, value);
+                          }}
+                          className={cn(
+                            "flex w-80 shrink-0 flex-col rounded-xl border p-3 transition-colors duration-200",
+                            kanbanDropTargetKey === key
+                              ? "border-primary bg-primary/5"
+                              : "border-border bg-muted/50"
+                          )}
+                        >
+                          <h3 className="mb-3 flex shrink-0 items-center gap-2 pl-2 text-sm font-semibold">
+                            <span className="truncate">{label}</span>
+                            <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-border text-3xs font-semibold tabular-nums text-foreground">
+                              {groupRecords.length}
+                            </span>
+                          </h3>
+                          <div className="min-h-24 flex-1 space-y-2">
+                            {groupRecords.map(({ record, index }) => {
+                              const rowId = String(record[selected.primary_key] ?? index);
+                              return <button
+                                  key={rowId}
+                                  type="button"
+                                  draggable={!kanbanGroupField.readonly && !kanbanUpdating}
+                                  onDragStart={(event) => {
+                                    event.dataTransfer.effectAllowed = "move";
+                                    event.dataTransfer.setData("text/plain", rowId);
+                                    setKanbanDraggedRecordId(rowId);
+                                  }}
+                                  onDragEnd={() => {
+                                    setKanbanDraggedRecordId(null);
+                                    setKanbanDropTargetKey(null);
+                                  }}
+                                  onClick={() => openEditRecord(record)}
+                                  className={cn(
+                                    "min-h-24 w-full cursor-grab bg-background p-5 text-left transition-all duration-200 ease-out hover:-translate-y-0.5 hover:bg-surface-subtle active:cursor-grabbing",
+                                    kanbanDraggedRecordId === rowId &&
+                                      "scale-95 border-primary bg-primary/10 opacity-80"
+                                  )}
+                                >
+                                  <span className="block truncate text-sm font-semibold">
+                                    {kanbanResolvedTitleField ? (
+                                      <FieldValueDisplay
+                                        field={kanbanResolvedTitleField}
+                                        value={record[kanbanResolvedTitleField.name]}
+                                        userLabel={userLabels[String(record[kanbanResolvedTitleField.name])]}
+ />
+                                    ) : `#${rowId}`}
+                                  </span>
+                                  {kanbanResolvedTextField ? (
+                                    <span className="mt-1 block truncate text-xs text-muted-foreground">
+                                      <FieldValueDisplay
+                                        field={kanbanResolvedTextField}
+                                        value={record[kanbanResolvedTextField.name]}
+                                        userLabel={userLabels[String(record[kanbanResolvedTextField.name])]}
+ />
+                                    </span>
+                                  ) : null}
+                                </button>
+                            })}
+                            {groupRecords.length === 0 ? (
+                              <p className="px-1 py-2 text-xs text-muted-foreground">No records</p>
+                            ) : null}
+                          </div>
+                              </section>
+                              {index < columns.length - 1 ? (
+                                <div aria-hidden="true" className="w-4 shrink-0 bg-background" />
+                              ) : null}
+                            </Fragment>
+                          ))}
+                        </div>
+                        <div aria-hidden="true" className="h-3 shrink-0 bg-background" />
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : (
+                <div className="min-h-0 min-w-0 flex-1">
+                  <MapCanvas
+                    provider="openstreetmap"
+                    apiKey=""
+                    geometryType="MultiPoint"
+                    coordinates={mapPointCoordinates}
+                    pointLabels={mapPointLabels}
+                    clusterNearbyData={clusterNearbyData}
+                    center={{
+                      lat: mapPoints.length
+                        ? mapPoints.reduce((sum, point) => sum + point.latitude, 0) / mapPoints.length
+                        : 20,
+                      lng: mapPoints.length
+                        ? mapPoints.reduce((sum, point) => sum + point.longitude, 0) / mapPoints.length
+                        : 0,
+                    }}
+                    zoom={mapPoints.length === 1 ? 12 : mapPoints.length > 1 ? 4 : 2}
+                    height={420}
+                    fill
+                    disabled
+                    pointSelected={false}
+                    onClearPoint={() => {}}
+                    onMapClick={() => {}}
+ />
+                </div>
+              )}
+            </div>
+          )}
+          {displayLayout !== "table" && pages > 1 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3 text-xs text-muted-foreground">
+              <span>
+                Page {page} of {pages} · {total} records
+              </span>
+              <nav className="flex items-center gap-1" aria-label="Content pages">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-xs"
+                  disabled={page <= 1 || busy}
+                  onClick={() => refresh(selected?.name, page - 1)}
+                  aria-label="Previous page"
+                >
+                  <ChevronLeft className="size-3.5" />
+                </Button>
+                {nonTablePaginationItems.map((item) =>
+                  typeof item === "number" ? (
+                    <Button
+                      key={item}
+                      type="button"
+                      variant={page === item ? "secondary" : "ghost"}
+                      size="icon-xs"
+                      className="min-w-7"
+                      disabled={busy}
+                      aria-current={page === item ? "page" : undefined}
+                      aria-label={`Go to page ${item}`}
+                      onClick={() => refresh(selected?.name, item)}
+                    >
+                      {item}
+                    </Button>
+                  ) : (
+                    <span
+                      key={item}
+                      aria-hidden="true"
+                      className="px-1 text-muted-foreground"
+                    >
+                      …
+                    </span>
+                  )
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-xs"
+                  disabled={page >= pages || busy}
+                  onClick={() => refresh(selected?.name, page + 1)}
+                  aria-label="Next page"
+                >
+                  <ChevronRight className="size-3.5" />
+                </Button>
+              </nav>
+            </div>
+          ) : null}
+      </div>
+
+      {recordContextMenu ? (
+        <>
+          <button
+            type="button"
+            className="fixed inset-0 z-40 cursor-default"
+            aria-label="Close record actions"
+            onClick={() => setRecordContextMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setRecordContextMenu(null);
+            }}
+ />
+          <div
+            role="menu"
+            aria-label={`Actions for record ${recordContextMenu.rowId}`}
+            className="fixed z-50 min-w-48 rounded-xl border border-border bg-menu p-1 text-popover-foreground"
+            style={{ left: Math.max(8, recordContextMenu.x), top: Math.max(8, recordContextMenu.y) }}
+            onContextMenu={(event) => event.preventDefault()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-accent"
+              onClick={() => {
+                openEditRecord(recordContextMenu.record);
+                setRecordContextMenu(null);
+              }}
+            >
+              <Pencil className="size-4" />
+              Edit
+            </button>
+            {manualOrderingActive ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canReorderRecords || reordering || recordContextMenu.index === 0}
+                  className="flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                  onClick={() => {
+                    moveRecord(recordContextMenu.index, recordContextMenu.index - 1);
+                    setRecordContextMenu(null);
+                  }}
+                >
+                  <ArrowUp className="size-4" />
+                  Up
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={
+                    !canReorderRecords ||
+                    reordering ||
+                    recordContextMenu.index === records.length - 1
+                  }
+                  className="flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                  onClick={() => {
+                    moveRecord(recordContextMenu.index, recordContextMenu.index + 1);
+                    setRecordContextMenu(null);
+                  }}
+                >
+                  <ArrowDown className="size-4" />
+                  Down
+                </button>
+              </>
+            ) : null}
+            <div className="my-1 h-px bg-border" />
+            <button
+              type="button"
+              role="menuitem"
+              className="flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm text-destructive hover:bg-destructive/10"
+              onClick={() => {
+                void deleteRecord(recordContextMenu.record);
+                setRecordContextMenu(null);
+              }}
+            >
+              <Trash2 className="size-4" />
+              Delete
+            </button>
+          </div>
+        </>
+      ) : null}
+
+      <PageRightSidebarPortal>
+      {selected && viewMode === "table" ? (
+        <aside className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-assistant-sidebar">
+          {viewPanelCollapsed ? (
+            <div className="flex h-full flex-col items-center py-2">
+              <button
+                type="button"
+                className="grid size-12 place-items-center text-foreground transition-colors hover:bg-muted/70"
+                aria-label="Expand layout options"
+                title="Layout Options"
+                onClick={() => openSidebarSection("layout")}
+              >
+                <Layers className="size-4" strokeWidth={2.5} />
+              </button>
+              <button
+                type="button"
+                className="grid size-12 place-items-center border-t border-border text-foreground transition-colors hover:bg-muted/70"
+                aria-label="Open import and export options"
+                title="Import / Export"
+                onClick={() => openSidebarSection("import")}
+              >
+                <ArrowDownUp className="size-4" strokeWidth={2.5} />
+              </button>
+              <button
+                type="button"
+                className="mt-auto grid size-12 place-items-center border-t border-border text-foreground transition-colors hover:bg-muted/70"
+                aria-label="Open AI Assistant"
+                title="AI Assistant"
+                onClick={() => openSidebarSection("assistant")}
+              >
+                <Sparkles className="size-4" strokeWidth={2.5} />
+              </button>
+            </div>
+          ) : (
+            <>
+          <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              {sidebarSection === "layout" ? (
+                <Layers className="size-4 shrink-0 text-muted-foreground" />
+              ) : sidebarSection === "import" ? (
+                <ArrowDownUp className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <Sparkles className="size-4 shrink-0 text-muted-foreground" />
+              )}
+              <h2 className="truncate text-sm font-semibold">
+                {sidebarSection === "layout"
+                  ? "Layout Options"
+                  : sidebarSection === "import"
+                    ? "Import / Export"
+                    : "AI Assistant"}
+              </h2>
+            </div>
+          </div>
+          {sidebarSection === "layout" ? (
+          <div className="cms-sidebar-scroll cms-layout-options min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+          <SavedViewsControl
+            collection={selected?.name ?? ""}
+            current={{
+              filters: filterGroup,
+              sort: columnSort,
+              columns: tableFields.map((field) => field.name),
+              layout: displayLayout,
+            }}
+            onApply={applySavedView}
+ />
+          <section className="space-y-3">
+            <div className="space-y-2">
+              <span className="block text-sm font-semibold">Layout</span>
+              <Select
+                value={displayLayout}
+                onValueChange={(value) => {
+                  if (is_display_layout(value)) setDisplayLayout(value);
+                }}
+              >
+                <SelectTrigger aria-label="Layout" className="w-full font-normal">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="start" className="min-w-(--radix-select-trigger-width)">
+                  {display_layouts.map(({ value, label, Icon }) => (
+                    <SelectItem key={value} value={value}>
+                      <Icon className="size-4 text-muted-foreground" />
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {displayLayout === "cards" ? (
+              <>
+                <div className="space-y-2">
+                  <span className="flex items-center gap-2">
+                    <ImageIcon className="size-4 text-muted-foreground" />
+                    Image Source
+                  </span>
+                  <LayoutOptionPicker
+                    label="image source"
+                    value={resolvedCardImageField?.name}
+                    options={[
+                      { value: "none", label: "No image" },
+                      ...cardImageFields.map((field) => ({
+                        value: field.name,
+                        label: field.label || field.name,
+                      })),
+                    ]}
+                    placeholder="No image selected"
+                    onValueChange={setCardImageField}
+                    onClear={() => setCardImageField("none")}
+ />
+                </div>
+                <div className="space-y-2">
+                  <span className="block text-sm font-semibold">Title</span>
+                  <div className="flex min-h-11 items-center gap-2 rounded-xl border border-input bg-control p-2">
+                    <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+                      {resolvedCardTitleFields.length > 0 ? (
+                        resolvedCardTitleFields.map((field) => (
+                          <button
+                            key={field.name}
+                            type="button"
+                            aria-label={`Remove ${field.label || field.name} from title fields`}
+                            onClick={() => toggleCardTitleField(field.name, false)}
+                            className="max-w-full cursor-pointer truncate rounded-full bg-muted px-2 py-0.5 text-xs font-medium transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                          >
+                            {field.label || field.name}
+                          </button>
+                        ))
+                      ) : (
+                        <span className="px-1 text-sm text-muted-foreground">
+                          No title fields
+                        </span>
+                      )}
+                    </div>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="Add or remove title fields"
+                          className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          <SquarePlus className="size-6" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {cardTextFields.map((field) => (
+                          <DropdownMenuCheckboxItem
+                            key={field.name}
+                            checked={resolvedCardTitleFields.some(
+                              (selectedField) => selectedField.name === field.name
+                            )}
+                            onCheckedChange={(checked) =>
+                              toggleCardTitleField(field.name, checked)
+                            }
+                          >
+                            {field.label || field.name}
+                          </DropdownMenuCheckboxItem>
+                        ))}
+                        {cardTextFields.length === 0 ? (
+                          <DropdownMenuItem disabled>
+                            No text fields available
+                          </DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <span className="block text-sm font-semibold">Subtitle</span>
+                  <div className="flex min-h-11 items-center gap-2 rounded-xl border border-input bg-control p-2">
+                    <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+                      {resolvedCardSubtitleFields.length > 0 ? (
+                        resolvedCardSubtitleFields.map((field) => (
+                          <button
+                            key={field.name}
+                            type="button"
+                            aria-label={`Remove ${field.label || field.name} from subtitle fields`}
+                            onClick={() => toggleCardSubtitleField(field.name, false)}
+                            className="max-w-full cursor-pointer truncate rounded-full bg-muted px-2 py-0.5 text-xs font-medium transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                          >
+                            {field.label || field.name}
+                          </button>
+                        ))
+                      ) : (
+                        <span className="px-1 text-sm text-muted-foreground">
+                          No subtitle fields
+                        </span>
+                      )}
+                    </div>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="Add or remove subtitle fields"
+                          className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          <SquarePlus className="size-6" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {cardSubtitleFields.map((field) => (
+                          <DropdownMenuCheckboxItem
+                            key={field.name}
+                            checked={resolvedCardSubtitleFields.some(
+                              (selectedField) => selectedField.name === field.name
+                            )}
+                            onCheckedChange={(checked) =>
+                              toggleCardSubtitleField(field.name, checked)
+                            }
+                          >
+                            {field.label || field.name}
+                          </DropdownMenuCheckboxItem>
+                        ))}
+                        {cardSubtitleFields.length === 0 ? (
+                          <DropdownMenuItem disabled>
+                            No additional text fields available
+                          </DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </div>
+              </>
+            ) : null}
+            {displayLayout === "calendar" ? (
+              <>
+                <div className="space-y-1.5 text-xs text-muted-foreground">
+                  Start Date Field
+                  <LayoutOptionPicker
+                    label="start date field"
+                    value={resolvedCalendarField?.name}
+                    options={dateFields.map((field) => ({
+                      value: field.name,
+                      label: field.label || field.name,
+                    }))}
+                    placeholder="No start date field selected"
+                    onValueChange={setCalendarField}
+                    onClear={() => setCalendarField(no_layout_option)}
+ />
+                </div>
+                <div className="space-y-1.5 text-xs text-muted-foreground">
+                  End Date Field
+                  <LayoutOptionPicker
+                    label="end date field"
+                    value={dateFields.find((field) => field.name === calendarEndField)?.name}
+                    options={[
+                      { value: "none", label: "Optional" },
+                      ...dateFields
+                        .filter((field) => field.name !== resolvedCalendarField?.name)
+                        .map((field) => ({
+                          value: field.name,
+                          label: field.label || field.name,
+                        })),
+                    ]}
+                    placeholder="Optional"
+                    onValueChange={(value) =>
+                      setCalendarEndField(value === "none" ? "" : value)
+                    }
+                    onClear={() => setCalendarEndField("")}
+ />
+                </div>
+                <div className="space-y-1.5 text-xs text-muted-foreground">
+                  Display Template
+                  <LayoutOptionPicker
+                    label="display template"
+                    value={resolvedCalendarDisplayField?.name}
+                    options={calendarDisplayFields.map((field) => ({
+                      value: field.name,
+                      label: field.label || field.name,
+                    }))}
+                    placeholder="No display template selected"
+                    onValueChange={setCalendarDisplayField}
+                    onClear={() => setCalendarDisplayField(no_layout_option)}
+ />
+                </div>
+                <div className="space-y-1.5 text-xs text-muted-foreground">
+                  First Day of the Week
+                  <LayoutOptionPicker
+                    label="first day of the week"
+                    value={
+                      calendarFirstDay >= 0
+                        ? String(calendarFirstDay)
+                        : undefined
+                    }
+                    options={["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map(
+                      (day, index) => ({ value: String(index), label: day })
+                    )}
+                    placeholder="Sunday (default)"
+                    onValueChange={(value) =>
+                      setCalendarFirstDay(Number(value))
+                    }
+                    onClear={() => setCalendarFirstDay(-1)}
+ />
+                </div>
+              </>
+            ) : null}
+            {displayLayout === "kanban" ? (
+              <>
+                <div className="space-y-1.5 text-xs text-muted-foreground">
+                  Group By
+                  <LayoutOptionPicker
+                    label="group by field"
+                    value={kanbanGroupField?.name}
+                    options={kanbanFields.map((field) => ({
+                      value: field.name,
+                      label: field.label || field.name,
+                    }))}
+                    placeholder="No grouping field selected"
+                    onValueChange={setKanbanField}
+                    onClear={() => setKanbanField(no_layout_option)}
+ />
+                </div>
+                <div className="space-y-1.5 text-xs text-muted-foreground">
+                  Card Title
+                  <LayoutOptionPicker
+                    label="card title field"
+                    value={kanbanResolvedTitleField?.name}
+                    options={kanbanCardFields.map((field) => ({
+                      value: field.name,
+                      label: field.label || field.name,
+                    }))}
+                    placeholder="No card title field selected"
+                    onValueChange={setKanbanTitleField}
+                    onClear={() => setKanbanTitleField(no_layout_option)}
+ />
+                </div>
+                <div className="space-y-1.5 text-xs text-muted-foreground">
+                  Card Text
+                  <LayoutOptionPicker
+                    label="card text field"
+                    value={kanbanResolvedTextField?.name}
+                    options={[
+                      { value: "none", label: "No card text" },
+                      ...kanbanCardFields
+                        .filter((field) => field.name !== kanbanResolvedTitleField?.name)
+                        .map((field) => ({
+                          value: field.name,
+                          label: field.label || field.name,
+                        })),
+                    ]}
+                    placeholder="No card text"
+                    onValueChange={setKanbanTextField}
+                    onClear={() => setKanbanTextField(no_layout_option)}
+ />
+                </div>
+              </>
+            ) : null}
+            {displayLayout === "map" ? (
+              <>
+                <div className="space-y-2">
+                  <span className="block text-sm font-semibold">Basemap</span>
+                  <Select value="openstreetmap">
+                    <SelectTrigger aria-label="Basemap" className="w-full font-normal">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="start">
+                      <SelectItem value="openstreetmap">OpenStreetMap</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <span className="block text-sm font-semibold">Location Field</span>
+                  <LayoutOptionPicker
+                    label="location field"
+                    value={resolvedMapField?.name}
+                    options={mapFields.map((field) => ({
+                      value: field.name,
+                      label: field.label || field.name,
+                    }))}
+                    placeholder={
+                      mapFields.length === 0
+                        ? "No compatible fields"
+                        : "No location field selected"
+                    }
+                    onValueChange={setMapField}
+                    onClear={() => setMapField(no_layout_option)}
+ />
+                </div>
+                <div className="space-y-2">
+                  <span className="block text-sm font-semibold">Display Template</span>
+                  <LayoutOptionPicker
+                    label="map display template"
+                    value={
+                      mapDisplayField === no_layout_option
+                        ? undefined
+                        : visibleFields.find((field) => field.name === mapDisplayField)?.name
+                    }
+                    options={[
+                      { value: "collection-default", label: "Using Collection Default..." },
+                      ...visibleFields
+                        .filter((field) => !is_alias_field(field))
+                        .map((field) => ({
+                          value: field.name,
+                          label: field.label || field.name,
+                        })),
+                    ]}
+                    placeholder={
+                      mapDisplayField === no_layout_option
+                        ? "No display template selected"
+                        : "Using Collection Default..."
+                    }
+                    onValueChange={(value) =>
+                      setMapDisplayField(
+                        value === "collection-default" ? "" : value
+                      )
+                    }
+                    onClear={() => setMapDisplayField(no_layout_option)}
+ />
+                </div>
+                <label className="flex cursor-pointer items-center gap-3 text-sm font-medium">
+                  <Checkbox
+                    checked={clusterNearbyData}
+                    onCheckedChange={(checked) =>
+                      setClusterNearbyData(checked === true)
+                    }
+                    aria-label="Cluster Nearby Data"
+ />
+                  Cluster Nearby Data
+                </label>
+              </>
+            ) : null}
+          </section>
+
+          </div>
+          ) : sidebarSection === "import" ? (
+            <section className="flex flex-1 flex-col gap-4 p-4">
+              <div className="grid gap-2">
+                <h3 className="text-sm font-semibold">Import</h3>
+                <Button
+                  type="button"
+                  className="w-full justify-start"
+                  variant="outline"
+                  title="Import a spreadsheet"
+                  disabled={!selected}
+                  onClick={() => setExcelImportOpen(true)}
+                >
+                  <FileSpreadsheet className="size-4" />
+                  Spreadsheet
+                </Button>
+                <Button
+                  type="button"
+                  className="w-full justify-start"
+                  variant="outline"
+                  title="Create a public form link"
+                  disabled={publicFormCreating || !selected}
+                  onClick={() => void createPublicForm()}
+                >
+                  <Share2 className="size-4" />
+                  {publicFormCreating ? "Creating..." : "Form"}
+                </Button>
+                <Button
+                  type="button"
+                  className="w-full justify-start"
+                  variant="outline"
+                  title="Import CSV rows"
+                  disabled={importingRecords || !selected}
+                  onClick={() => importInputRef.current?.click()}
+                >
+                  <ArrowDownUp className="size-4" />
+                  {importingRecords ? "Importing..." : "CSV"}
+                </Button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  aria-label="Choose CSV file to import"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) void importCsv(file);
+                  }}
+ />
+              </div>
+              <div className="grid gap-2 border-t border-border pt-4">
+                <h3 className="text-sm font-semibold">Export</h3>
+                <Button
+                  type="button"
+                  className="w-full justify-start"
+                  variant="outline"
+                  title="Download all filtered records"
+                  disabled={exportingAll || !selected}
+                  onClick={() => void exportAll()}
+                >
+                  {exportingAll ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <ArrowDownUp className="size-4" />
+                  )}
+                  {exportingAll ? "Exporting..." : "All"}
+                </Button>
+                <Button
+                  type="button"
+                  className="w-full justify-start"
+                  variant="outline"
+                  title="Download this page"
+                  disabled={records.length === 0}
+                  onClick={exportCurrentPage}
+                >
+                  <ArrowDownUp className="size-4" />
+                  Page
+                </Button>
+                <Button
+                  type="button"
+                  className="w-full justify-start"
+                  variant="outline"
+                  title="Download the collection schema"
+                  onClick={exportSchema}
+                >
+                  <Database className="size-4" />
+                  Schema
+                </Button>
+              </div>
+            </section>
+          ) : (
+            <>
+              <div className="cms-sidebar-scroll min-h-0 flex-1 overflow-y-auto flex flex-col items-center justify-center px-6 text-center">
+                <div className="grid size-20 place-items-center rounded-full bg-assistant-icon-surface">
+                  <Sparkles className="size-8" />
+                </div>
+                <h3 className="mt-4 text-base font-medium">Build with AI Assistant</h3>
+                <p className="text-xs text-muted-foreground">
+                  AI responses may be inaccurate
+                </p>
+              </div>
+              <div className="shrink-0 px-3 pb-3">
+                <div className="rounded-xl border border-input bg-control p-2">
+                  <textarea
+                    rows={1}
+                    aria-label="Message the AI assistant"
+                    placeholder="Type your message here ..."
+                    className="cms-sidebar-scroll max-h-32 min-h-6 w-full resize-none overflow-y-auto border-0 bg-transparent p-0 text-sm leading-5 text-foreground shadow-none outline-none placeholder:text-muted-foreground focus-visible:border-0 focus-visible:shadow-none"
+ />
+                  <div className="mt-1 flex items-center justify-between">
+                    <button
+                      type="button"
+                      disabled
+                      aria-label="Attach a file"
+                      className="inline-grid size-7 place-items-center rounded-full bg-muted text-muted-foreground disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      <Plus className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled
+                      aria-label="Send message"
+                      className="inline-grid size-7 place-items-center rounded-full bg-muted text-muted-foreground disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      <ArrowUp className="size-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+            </>
+          )}
+        </aside>
+      ) : null}
+      </PageRightSidebarPortal>
+      </div>
+
+      <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+        <SheetContent className="w-full max-w-[520px]">
+          <SheetHeader>
+            <DialogTitle className="text-lg font-medium">Record history</DialogTitle>
+
+          </SheetHeader>
+          <SheetBody className="app-scrollbar space-y-3 overflow-y-auto p-4">
+            {historyLoading ? (
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                Loading history…
+              </div>
+            ) : historyRows.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No history has been recorded for this record yet.
+              </p>
+            ) : (
+              historyRows.map((revision) => (
+                <div
+                  key={revision.id}
+                  className="bg-background p-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      variant={
+                        revision.action === "delete"
+                          ? "destructive"
+                          : revision.action === "create"
+                            ? "success"
+                            : "secondary"
+                      }
+                      className="rounded-md text-xs capitalize"
+                    >
+                      {revision.action}
+                    </Badge>
+                    <span className="text-xs text-muted-foreground">
+                      {format_datetime(revision.created_at * 1000)}
+                    </span>
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      {revision.actor_user_id
+                        ? `User #${revision.actor_user_id}`
+                        : "System"}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {revision_summary(revision)}
+                  </p>
+                </div>
+              ))
+            )}
+          </SheetBody>
+        </SheetContent>
+      </Sheet>
+
+      <Dialog open={bulkEditOpen} onOpenChange={setBulkEditOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Edit {selectedRowIds.size} record
+              {selectedRowIds.size === 1 ? "" : "s"}
+            </DialogTitle>
+
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="grid gap-3">
+              <Label htmlFor="bulk-field">Field</Label>
+              <Select
+                value={bulkFieldName}
+                onValueChange={(value) => {
+                  setBulkFieldName(value);
+                  const field = bulkFields.find((entry) => entry.name === value);
+                  setBulkValue(
+                    field ? default_value_for_field(field) : undefined
+                  );
+                }}
+              >
+                <SelectTrigger id="bulk-field">
+                  <SelectValue placeholder="Choose a field" />
+                </SelectTrigger>
+                <SelectContent>
+                  {bulkFields.map((field) => (
+                    <SelectItem key={field.name} value={field.name}>
+                      {field.label || field.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {selectedBulkField ? (
+              <div className="grid gap-3">
+                <Label>{selectedBulkField.label || selectedBulkField.name}</Label>
+                <FieldInput
+                  field={selectedBulkField}
+                  value={bulkValue}
+                  onChange={setBulkValue}
+                  media={mediaConfig}
+                  collections={collections}
+ />
+              </div>
+            ) : null}
+            {bulkFields.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                This collection has no editable fields.
+              </p>
+            ) : null}
+          </div>
+          <DialogFooter>
+            <Button
+              onClick={() => void applyBulkEdit()}
+              disabled={bulkSaving || !selectedBulkField}
+            >
+              {bulkSaving ? "Applying…" : "Apply"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={publicFormOpen} onOpenChange={setPublicFormOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Public form link</DialogTitle>
+
+          </DialogHeader>
+          <div className="grid gap-3">
+            <Label htmlFor="public-form-url">Share URL</Label>
+            <div className="flex gap-2">
+              <Input
+                id="public-form-url"
+                readOnly
+                value={publicFormUrl}
+                onFocus={(event) => event.currentTarget.select()}
+ />
+              <CopyButton value={publicFormUrl} />
+            </div>
+            {publicFormQr ? (
+              <div className="flex justify-center pt-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={publicFormQr}
+                  alt="Public form QR code"
+                  className="size-52 bg-background p-2"
+ />
+              </div>
+            ) : null}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <ExcelImportDialog
+        open={excelImportOpen}
+        onOpenChange={setExcelImportOpen}
+        collection={selected?.name ?? ""}
+        fields={fields}
+        csrfToken={String(initial.csrf_token ?? "")}
+        onImported={() => {
+          if (selected) void refresh(selected.name, 1, search);
+        }}
+ />
+
+      {confirm_dialog}
+    </div>
+  );
+}
