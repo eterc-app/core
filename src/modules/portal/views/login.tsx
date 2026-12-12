@@ -10,10 +10,12 @@ export default function PortalLogin({
   message,
   next,
   email,
+  signup,
   labels,
 }: EtViewProps) {
   const currentApp = app as CmsApp | undefined;
   const nextPath = String(next ?? "");
+  const canSignup = signup === true;
   const text = (labels ?? {}) as Record<string, string>;
   const t = (key: string, fallback: string) => text[key] ?? fallback;
   return (
@@ -27,7 +29,7 @@ export default function PortalLogin({
             {t("portal.sign_in", "Sign in")}
           </h1>
           <p className="text-sm text-muted-foreground">
-            Use the email address from your invitation.
+            Use the email address and password for your account.
           </p>
         </header>
         {message ? (
@@ -69,7 +71,13 @@ export default function PortalLogin({
           <a href="/portal/forgot" className="hover:text-foreground">
             {t("portal.forgot", "Forgot password?")}
           </a>
-          <span>{t("portal.invitation_only", "Invitation only")}</span>
+          {canSignup ? (
+            <a href="/signup" className="font-semibold text-foreground hover:underline">
+              {t("portal.create_account", "Create account")}
+            </a>
+          ) : (
+            <span>{t("portal.invitation_only", "Invitation only")}</span>
+          )}
         </div>
       </div>
     </div>

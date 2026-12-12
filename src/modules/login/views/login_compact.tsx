@@ -15,6 +15,8 @@ export function LoginCompact({ data }: EtViewProps) {
   const loginUrl = String(data.login_url ?? "");
   const forgotUrl =
     typeof data.forgot_password_url === "string" ? data.forgot_password_url : null;
+  const signUpUrl =
+    typeof data.sign_up_url === "string" ? data.sign_up_url : null;
 
   return (
     <AuthShell title="Log in" description="Access the private CMS workspace.">
@@ -59,6 +61,17 @@ export function LoginCompact({ data }: EtViewProps) {
               href={site_url(forgotUrl)}
             >
               Forgot password?
+            </a>
+          </p>
+        ) : null}
+
+        {signUpUrl !== null ? (
+          <p className="text-center text-sm">
+            <a
+              className="font-semibold text-foreground underline-offset-4 hover:underline"
+              href={site_url(signUpUrl)}
+            >
+              Create account
             </a>
           </p>
         ) : null}

@@ -64,6 +64,62 @@ export const passwordResets = sqliteTable("password_resets", {
 	index("password_resets_token_idx").on(table.token),
 ]);
 
+export const passwordResetAttempts = sqliteTable("password_reset_attempts", {
+	id: integer().primaryKey({ autoIncrement: true }).notNull(),
+	targetTable: text("target_table").notNull(),
+	identifier: text().notNull(),
+	ipAddress: text("ip_address").default("").notNull(),
+	attemptedAt: integer("attempted_at").notNull(),
+},
+(table) => [
+	index("password_reset_attempts_lookup_idx").on(table.targetTable, table.identifier, table.attemptedAt),
+	index("password_reset_attempts_ip_idx").on(table.ipAddress, table.attemptedAt),
+]);
+
+export const etercEmailVerifications = sqliteTable("eterc_email_verifications", {
+	id: integer().primaryKey({ autoIncrement: true }).notNull(),
+	targetTable: text("target_table").notNull(),
+	targetId: integer("target_id").notNull(),
+	email: text().notNull(),
+	token: text().notNull(),
+	expiryDate: integer("expiry_date").notNull(),
+	used: integer().default(0).notNull(),
+	createdAt: integer("created_at").notNull(),
+},
+(table) => [
+	index("eterc_email_verifications_token_idx").on(table.token),
+	index("eterc_email_verifications_target_idx").on(table.targetTable, table.targetId, table.createdAt),
+]);
+
+export const etercSignupAttempts = sqliteTable("eterc_signup_attempts", {
+	id: integer().primaryKey({ autoIncrement: true }).notNull(),
+	email: text().notNull(),
+	ipAddress: text("ip_address").default("").notNull(),
+	attemptedAt: integer("attempted_at").notNull(),
+},
+(table) => [
+	index("eterc_signup_attempts_email_idx").on(table.email, table.attemptedAt),
+	index("eterc_signup_attempts_ip_idx").on(table.ipAddress, table.attemptedAt),
+]);
+
+export const etercAccountRequests = sqliteTable("eterc_account_requests", {
+	id: integer().primaryKey({ autoIncrement: true }).notNull(),
+	username: text().notNull(),
+	email: text().notNull(),
+	name: text().default("").notNull(),
+	message: text().default("").notNull(),
+	status: text().default("pending_email").notNull(),
+	verifiedAt: integer("verified_at"),
+	decidedAt: integer("decided_at"),
+	decidedBy: integer("decided_by"),
+	ipAddress: text("ip_address").default("").notNull(),
+	createdAt: integer("created_at").notNull(),
+},
+(table) => [
+	index("eterc_account_requests_status_idx").on(table.status, table.createdAt),
+	index("eterc_account_requests_email_idx").on(table.email),
+]);
+
 export const etSessions = sqliteTable("et_sessions", {
 	id: text().primaryKey(),
 	data: text().default("{}").notNull(),

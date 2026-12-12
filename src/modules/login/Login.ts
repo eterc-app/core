@@ -14,7 +14,11 @@ import { rotate_session_id } from "@/engine/session";
 import { EtHttpError } from "@/engine/signals";
 import type { Eterc_tokens } from "@/engine/Eterc_tokens";
 import { Login_model } from "./Login_model";
-import { get_public_login_settings } from "./login-settings";
+import {
+  get_login_settings,
+  get_public_login_settings,
+  password_reset_prerequisites,
+} from "./login-settings";
 import { login_auth_provider } from "./auth-provider";
 import Forgot_password from "./forgot_password/Forgot_password";
 export default class Login extends Eterc {
@@ -151,8 +155,12 @@ export default class Login extends Eterc {
       signed_out,
     };
 
-    if (config.enable_forgot_password) {
+    if (this.passwordResetEnabled(user_level_id)) {
       data.forgot_password_url = `login/forgot_password/${level_slug}`;
+    }
+
+    if (public_settings.access.sign_up) {
+      data.sign_up_url = "signup";
     }
 
     return this.view(`login/${view_file}`, data);
@@ -310,12 +318,27 @@ export default class Login extends Eterc {
     return new Forgot_password(this, "login-forgot_password");
   }
 
+  /**
+   * Whether the reset flow may run for one level.
+   *
+   * Two independent gates: the per-level config that ships with the starter, and
+   * the runtime switch in `data/settings/login.json`. Either can enable it, but
+   * email plus an absolute public origin must still exist (fail closed).
+   */
+  private passwordResetEnabled(user_level_id: number): boolean {
+    if (!password_reset_prerequisites()) return false;
+    const config = this.loginModel().get_level_config(user_level_id);
+    return (
+      config.enable_forgot_password ||
+      get_login_settings().access.password_reset.enabled
+    );
+  }
+
   /** Display the forgot password form. */
   async forgot_password(): Promise<ReactNode> {
     const user_level_id = this.resolve_level(true);
-    const config = this.loginModel().get_level_config(user_level_id);
 
-    if (!config.enable_forgot_password) {
+    if (!this.passwordResetEnabled(user_level_id)) {
       this.show_404();
     }
 
@@ -325,9 +348,8 @@ export default class Login extends Eterc {
   /** Handle forgot password form submission. */
   async submit_forgot_password(): Promise<ReactNode> {
     const user_level_id = this.resolve_level(true);
-    const config = this.loginModel().get_level_config(user_level_id);
 
-    if (!config.enable_forgot_password) {
+    if (!this.passwordResetEnabled(user_level_id)) {
       this.show_404();
     }
 
@@ -336,18 +358,9 @@ export default class Login extends Eterc {
 
   /** Display the reset password form (from the email link). */
   async reset_password(): Promise<ReactNode> {
-    // Resolve the level from the reset token to check per-level config.
-    const token = String(segment(3) ?? "");
-    const user_level_id = await this.loginModel().get_level_id_for_token(token);
-
-    if (user_level_id === null) {
-      // Invalid token — pass through to the child module for error handling.
-      return await this.forgotPasswordModule().reset();
-    }
-
-    const config = this.loginModel().get_level_config(user_level_id);
-
-    if (!config.enable_forgot_password) {
+    // A valid token is the authority here: administrator invitations use the
+    // same link even when self-service reset is switched off.
+    if (!password_reset_prerequisites()) {
       this.show_404();
     }
 
@@ -356,17 +369,7 @@ export default class Login extends Eterc {
 
   /** Handle the new password submission (POST /login/submit_reset_password). */
   async submit_reset_password(): Promise<ReactNode> {
-    const token = String(post("token", true) ?? "");
-    const user_level_id = await this.loginModel().get_level_id_for_token(token);
-
-    if (user_level_id === null) {
-      // Pass through to the child module — it handles invalid tokens gracefully.
-      return await this.forgotPasswordModule().submit_reset();
-    }
-
-    const config = this.loginModel().get_level_config(user_level_id);
-
-    if (!config.enable_forgot_password) {
+    if (!password_reset_prerequisites()) {
       this.show_404();
     }
 

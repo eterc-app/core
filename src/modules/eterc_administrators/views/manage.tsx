@@ -1,5 +1,6 @@
 import { BASE_URL } from "@/engine/config";
 import { Flashdata } from "@/engine/ui/Flashdata";
+import { EtForm } from "@/engine/ui/EtForm";
 import type { EtViewProps } from "@/engine/views-registry";
 import { Pagination } from "@/modules/pagination/PaginationRenderer";
 import { EmptyState } from "@/components/app/EmptyState";
@@ -20,6 +21,7 @@ import { PerPageSelect } from "./PerPageSelect";
 
 export default function Manage({ data }: EtViewProps) {
   const rows = (data.rows ?? []) as Array<Record<string, unknown>>;
+  const requests = (data.access_requests ?? []) as Array<Record<string, unknown>>;
   const pagination_data = (data.pagination_data ?? {}) as Record<string, unknown>;
   const per_page_options = (data.per_page_options ?? []) as number[];
   const selected_per_page = Number(data.selected_per_page ?? 1);
@@ -44,6 +46,77 @@ export default function Manage({ data }: EtViewProps) {
       </PageActionsPortal>
 
       <Flashdata />
+
+      {requests.length > 0 ? (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3 px-1">
+            <h2 className="text-sm font-semibold text-muted-foreground">
+              Access requests
+            </h2>
+            <span className="text-xs text-muted-foreground">
+              {requests.length} pending
+            </span>
+          </div>
+
+          <div className="overflow-hidden bg-background">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="px-4">Request</TableHead>
+                  <TableHead>Email</TableHead>
+                  <TableHead>Verified</TableHead>
+                  <TableHead className="w-44 px-4 text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {requests.map((request) => (
+                  <TableRow key={String(request.id)}>
+                    <TableCell className="px-4">
+                      <span className="block font-semibold text-muted-foreground">
+                        {String(request.username ?? "")}
+                      </span>
+                      <span className="block text-xs text-muted-foreground">
+                        {String(request.name ?? "") || "—"}
+                      </span>
+                      {String(request.message ?? "") ? (
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          {String(request.message)}
+                        </span>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {String(request.email ?? "")}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {shortDate(request.verified_at)}
+                    </TableCell>
+                    <TableCell className="px-4 text-right">
+                      <div className="flex justify-end gap-2">
+                        <EtForm
+                          action="eterc_administrators/submit_request_approve"
+                          params={[Number(request.id)]}
+                        >
+                          <Button type="submit" size="sm">
+                            Approve
+                          </Button>
+                        </EtForm>
+                        <EtForm
+                          action="eterc_administrators/submit_request_reject"
+                          params={[Number(request.id)]}
+                        >
+                          <Button type="submit" size="sm" variant="outline">
+                            Reject
+                          </Button>
+                        </EtForm>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </section>
+      ) : null}
 
       {rows.length === 0 ? (
         <EmptyState
@@ -138,4 +211,10 @@ export default function Manage({ data }: EtViewProps) {
       )}
     </div>
   );
+}
+
+function shortDate(value: unknown): string {
+  const seconds = Number(value ?? 0);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "—";
+  return new Date(seconds * 1000).toLocaleDateString();
 }

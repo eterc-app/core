@@ -26,7 +26,6 @@ async function sign_in(page: Page): Promise<boolean> {
 }
 
 const pages = [
-  "/admin/apps",
   "/admin/forms",
   "/admin/reports",
   "/admin/print-formats",

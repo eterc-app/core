@@ -7,8 +7,11 @@ import { session_get, session_set } from "@/engine/session";
 import { EtHttpError } from "@/engine/signals";
 import type { EtTemplateData } from "@/engine/Templates";
 import type { Eterc_tokens, EtercUserObj } from "@/engine/Eterc_tokens";
-import { previous_url, redirect, segment } from "@/engine/Url";
+import { previous_url, redirect, public_url, segment } from "@/engine/Url";
 import { list_roles } from "@/modules/cms/cms-access";
+import { password_breach_error } from "@/engine/password-policy";
+import { send_email } from "@/modules/eterc_email";
+import { password_reset_prerequisites } from "@/modules/login/login-settings";
 import type { Eterc_security } from "@/modules/eterc_security/Eterc_security";
 import { Eterc_administrators_model } from "./Eterc_administrators_model";
 export default class Eterc_administrators extends Eterc {
@@ -178,7 +181,11 @@ export default class Eterc_administrators extends Eterc {
       redirect(`${this.module_name}/show/${update_id}`);
     }
 
-    await this.validation.set_rules("password", "password", "required|min_length[12]");
+    await this.validation.set_rules(
+      "password",
+      "password",
+      "required|min_length[12]|max_length[200]|callback_password_breach_check"
+    );
     await this.validation.set_rules(
       "confirm_password",
       "password confirmation",
@@ -286,7 +293,7 @@ export default class Eterc_administrators extends Eterc {
       await this.validation.set_rules(
         "password",
         "password",
-        "required|min_length[12]|max_length[200]"
+        "required|min_length[12]|max_length[200]|callback_password_breach_check"
       );
       await this.validation.set_rules(
         "confirm_password",
@@ -438,6 +445,7 @@ export default class Eterc_administrators extends Eterc {
     const data: EtTemplateData = {
       theme: this.admin_theme,
       rows: rows,
+      access_requests: await this.adminModel().list_access_requests(),
       pagination_data: this.getPaginationData(limit, total_rows),
       per_page_options: this.per_page_options,
       selected_per_page: await this.getSelectedPerPage(),
@@ -446,6 +454,80 @@ export default class Eterc_administrators extends Eterc {
     };
 
     return this.templates.admin(data);
+  }
+
+  /**
+   * Approve a verified access request and email a set-password link.
+   */
+  async submit_request_approve() {
+    const user_obj = await this.securityService().make_sure_allowed();
+    const request_id = Number(segment(3, "int"));
+
+    if (request_id <= 0) {
+      return this.not_found();
+    }
+
+    if (!password_reset_prerequisites()) {
+      set_flashdata(
+        "Configure an email provider and ET_PUBLIC_ORIGIN before approving requests."
+      );
+      redirect(`${this.module_name}/manage`);
+    }
+
+    const admin_id = await this.loggedInUserId(user_obj);
+    const result = await this.adminModel().approve_access_request(
+      request_id,
+      admin_id
+    );
+
+    if (!result.ok) {
+      set_flashdata(result.message ?? "The request could not be approved.");
+      redirect(`${this.module_name}/manage`);
+    }
+
+    const token = await this.adminModel().create_password_invite(
+      result.username ?? ""
+    );
+    const link = public_url(`login/reset_password/${token}`);
+    const email = result.email ?? "";
+    let sent = false;
+
+    if (link !== null && email !== "") {
+      let body = "Hello,\n\n";
+      body += "Your CMS access request was approved.\n\n";
+      body += "Set your password with this link:\n";
+      body += link + "\n\n";
+      body += "This link can be used once and expires in 24 hours.\n";
+      sent = await send_email(email, "Set your password", `<p>${body.replace(/\n/g, "<br />\n")}</p>`);
+    }
+
+    set_flashdata(
+      sent
+        ? "Request approved. A set-password email was sent."
+        : "Request approved, but the email could not be sent. Set a password from the account page."
+    );
+    redirect(`${this.module_name}/manage`);
+  }
+
+  /** Reject a verified access request. */
+  async submit_request_reject() {
+    const user_obj = await this.securityService().make_sure_allowed();
+    const request_id = Number(segment(3, "int"));
+
+    if (request_id <= 0) {
+      return this.not_found();
+    }
+
+    const admin_id = await this.loggedInUserId(user_obj);
+    const rejected = await this.adminModel().reject_access_request(
+      request_id,
+      admin_id
+    );
+
+    set_flashdata(
+      rejected ? "Request rejected." : "That request is no longer pending."
+    );
+    redirect(`${this.module_name}/manage`);
   }
   async make_sure_allowed(): Promise<string | null> {
     this.assertNotDirectCall("make_sure_allowed");
@@ -503,7 +585,6 @@ export default class Eterc_administrators extends Eterc {
    */
   async username_check(str: string): Promise<string | true> {
     this.assertNotDirectCall("username_check");
-
     if (str === "") {
       return true;
     }
@@ -576,6 +657,12 @@ export default class Eterc_administrators extends Eterc {
     }
 
     return true;
+  }
+
+  /** Validation callback: reject breached passwords. */
+  async password_breach_check(password: string): Promise<string | true> {
+    this.assertNotDirectCall("password_breach_check");
+    return (await password_breach_error(password)) ?? true;
   }
 
   private assertNotDirectCall(method: string): void {

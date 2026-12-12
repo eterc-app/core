@@ -2,6 +2,7 @@ import { Eterc } from "@/engine/controller";
 import { redirect } from "@/engine/Url";
 import { post } from "@/engine/post";
 import { DEFAULT_MODULE } from "@/engine/config";
+import { password_policy_error, password_breach_error } from "@/engine/password-policy";
 import { EtHttpError } from "@/engine/signals";
 import { Setup_model } from "./Setup_model";
 import { web_setup_enabled } from "./setup-policy";
@@ -56,7 +57,11 @@ export default class Setup extends Eterc {
     }
     await this.validation.set_rules("username", "username", "required|min_length[2]");
     await this.validation.set_rules("email", "email address", "required|valid_email");
-    await this.validation.set_rules("password", "password", "required|min_length[8]");
+    await this.validation.set_rules(
+      "password",
+      "password",
+      "required|callback_password_policy_check|callback_password_breach_check"
+    );
     await this.validation.set_rules(
       "confirm_password",
       "confirm password",
@@ -79,6 +84,16 @@ export default class Setup extends Eterc {
     }
 
     return { ok: true, username: String(post("username", true) ?? "") };
+  }
+
+  /** Validation callback: shared password policy. */
+  password_policy_check(password: string): string | true {
+    return password_policy_error(password) ?? true;
+  }
+
+  /** Validation callback: breached-password screen. */
+  async password_breach_check(password: string): Promise<string | true> {
+    return (await password_breach_error(password)) ?? true;
   }
 
   /** Step 4 — write the installed marker. */

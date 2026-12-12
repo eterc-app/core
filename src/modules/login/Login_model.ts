@@ -1,15 +1,30 @@
 import { Model } from "@/engine/model";
 import type { Row } from "@/engine/db";
 import { get_context } from "@/engine/request-context";
-import { make_rand_str } from "@/engine/String_service";
 import { Eterc_tokens } from "@/engine/Eterc_tokens";
+import { password_policy_error } from "@/engine/password-policy";
+import { public_url } from "@/engine/Url";
 import {
   LOGIN_CONFIG,
+  TRUST_PROXY,
   type LoginConfig,
   type LoginUserLevel,
 } from "@/engine/config";
 import { compareSync, hashSync } from "bcryptjs";
+import * as crypto from "node:crypto";
 import { send_email } from "@/modules/eterc_email";
+import { ensure_cms_schema } from "@/modules/cms/cms-schema";
+import {
+  send_login_notice,
+  send_password_changed_notice,
+} from "@/modules/account-notices";
+import { get_login_access_state, get_login_settings } from "./login-settings";
+import {
+  RESET_TOKEN_TTL_SECONDS,
+  create_account_token,
+  hash_account_token,
+  token_is_well_formed,
+} from "./login-tokens";
 
 export interface PasswordResetRow extends Row {
   id: number;
@@ -367,7 +382,44 @@ export class Login_model extends Model {
     }
 
     await this.update_login_stats(config, user);
+    this.notify_login(config, user, user_level_id);
     return token;
+  }
+
+  /**
+   * Email a best-effort sign-in notice. Never blocks or fails the login.
+   */
+  private notify_login(
+    _config: LoginUserLevel,
+    user: Row,
+    user_level_id: number
+  ): void {
+    const email = typeof user.email === "string" ? user.email.trim() : "";
+
+    if (email === "") {
+      return;
+    }
+
+    const recovery = get_login_access_state(get_login_settings()).password_reset;
+    const resetUrl = recovery
+      ? public_url(`login/forgot_password/${this.get_login_url(user_level_id)}`)
+      : null;
+    let user_agent = "";
+
+    try {
+      user_agent = get_context().headers.get("user-agent") ?? "";
+    } catch {
+      user_agent = "";
+    }
+
+    void send_login_notice({
+      email,
+      ip: this.ip_address(),
+      userAgent: user_agent,
+      resetUrl,
+    }).catch(() => {
+      // A notice failure must never affect authentication.
+    });
   }
 
   /**
@@ -456,17 +508,30 @@ export class Login_model extends Model {
     }
 
     const config = this.get_level_config(user_level_id);
-    const lifespan = Number(LOGIN_CONFIG.reset_token_lifespan ?? 3600);
-    const token = make_rand_str(64);
+    const now = now_seconds();
+    const token = create_account_token();
+
+    // A new request invalidates every earlier link for this account.
+    await this.db.query_bind(
+      `UPDATE password_resets SET used = 1
+        WHERE target_table = :target_table
+          AND identifier = :identifier
+          AND used = 0`,
+      {
+        target_table: config.target_table,
+        identifier,
+      }
+    );
 
     await this.db.insert(
       {
         target_table: config.target_table,
         identifier,
-        token,
-        expiry_date: now_seconds() + lifespan,
+        // Only the hash is stored; the raw token exists in the email alone.
+        token: hash_account_token(token),
+        expiry_date: now + RESET_TOKEN_TTL_SECONDS,
         used: 0,
-        created_at: now_seconds(),
+        created_at: now,
       },
       "password_resets"
     );
@@ -476,6 +541,10 @@ export class Login_model extends Model {
 
   /** Validate a password reset token — returns the reset record or false. */
   async validate_reset_token(token: string): Promise<PasswordResetRow | false> {
+    if (!token_is_well_formed(token)) {
+      return false;
+    }
+
     const rows = (await this.db.query_bind(
       `SELECT * FROM password_resets
         WHERE token = :token
@@ -483,7 +552,7 @@ export class Login_model extends Model {
           AND expiry_date > :now
         LIMIT 1`,
       {
-        token,
+        token: hash_account_token(token),
         now: now_seconds(),
       },
       "object"
@@ -492,75 +561,228 @@ export class Login_model extends Model {
     return rows.length > 0 ? rows[0] : false;
   }
 
-  /** Update a user's password using a validated reset token. */
+  /**
+   * Update a user's password using a validated reset token.
+   *
+   * The token is consumed with a conditional UPDATE, so two concurrent
+   * submissions cannot both succeed. The password is written by primary key,
+   * never by a fuzzy identifier match.
+   */
   async reset_password(token: string, new_password: string): Promise<boolean> {
-    const reset = await this.validate_reset_token(token);
+    if (password_policy_error(new_password) !== null) {
+      return false;
+    }
 
+    const reset = await this.validate_reset_token(token);
     if (reset === false) {
       return false;
     }
 
-    const cost = Number(LOGIN_CONFIG.password_hash_cost ?? 11);
-    const hash = hashSync(new_password, cost);
-
-    // Find the password field and first identifier column for this target table.
-    const full = this.load_config();
-    let pw_field = "password";
-    let ident_field = "email_address";
-
-    for (const level_config of Object.values(full.user_levels)) {
-      if (level_config.target_table === reset.target_table) {
-        pw_field = level_config.fields.password.column;
-
-        const first_ident = Object.values(level_config.fields.identifiers)[0];
-        if (first_ident) {
-          ident_field = first_ident.column;
-        }
-
-        break;
-      }
+    const level_id = this.get_level_id_for_table(reset.target_table);
+    if (level_id <= 0) {
+      return false;
     }
 
-    // Update password in target table.
-    await this.db.query_bind(
-      `UPDATE ${quote_id(reset.target_table)}
-          SET ${quote_id(pw_field)} = :hash
-        WHERE ${quote_id(ident_field)} = :identifier`,
-      {
-        hash,
-        identifier: reset.identifier,
-      }
-    );
+    const config = this.get_level_config(level_id);
+    const ident_field = Object.values(config.fields.identifiers)[0]?.column;
+    if (!ident_field) {
+      return false;
+    }
 
-    // Mark token as used.
-    await this.db.query_bind("UPDATE password_resets SET used = 1 WHERE token = :token", {
-      token,
+    const pw_field = config.fields.password.column;
+    const cost = Number(LOGIN_CONFIG.password_hash_cost ?? 11);
+    const hash = hashSync(new_password, cost);
+    const token_hash = hash_account_token(token);
+
+    const updated = await this.db.transaction(async (trx) => {
+      const consumed = (await trx.query_bind(
+        `UPDATE password_resets SET used = 1
+          WHERE token = :token
+            AND used = 0
+            AND expiry_date > :now`,
+        { token: token_hash, now: now_seconds() }
+      )) as { affectedRows?: number };
+
+      if (Number(consumed.affectedRows ?? 0) !== 1) {
+        return false;
+      }
+
+      const rows = (await trx.query_bind(
+        `SELECT id FROM ${quote_id(reset.target_table)}
+          WHERE LOWER(${quote_id(ident_field)}) = LOWER(:identifier)
+          LIMIT 1`,
+        { identifier: reset.identifier },
+        "object"
+      )) as Row[];
+      const target = rows[0];
+      const target_id = Number(target?.id ?? 0);
+
+      if (!target || target_id <= 0) {
+        return false;
+      }
+
+      await trx.update_where(
+        reset.target_table,
+        { [pw_field]: hash },
+        "id",
+        target_id
+      );
+      return true;
     });
 
-    // Delete existing auth tokens for this user (force re-login).
-    const level_id = this.get_level_id_for_table(reset.target_table);
+    if (!updated) {
+      return false;
+    }
 
-    if (level_id > 0) {
-      const level_config = this.get_level_config(level_id);
-      const user = await this.find_user(reset.identifier, level_id);
+    // Revoke every existing session for the account.
+    const user = await this.find_user(reset.identifier, level_id);
 
-      if (user !== false) {
-        const eterc_user_id = this.get_user_ref_id(user, level_config);
+    if (user !== false) {
+      const eterc_user_id = this.get_user_ref_id(user, config);
 
-        if (eterc_user_id > 0) {
-          await new Eterc_tokens().delete_old_tokens(eterc_user_id);
-        }
+      if (eterc_user_id > 0) {
+        await new Eterc_tokens().delete_old_tokens(eterc_user_id);
+      }
+
+      const email = typeof user.email === "string" ? user.email.trim() : "";
+
+      if (email !== "") {
+        const recovery = get_login_access_state(get_login_settings()).password_reset;
+        const resetUrl = recovery
+          ? public_url(`login/forgot_password/${this.get_login_url(level_id)}`)
+          : null;
+
+        await send_password_changed_notice({
+          email,
+          ip: this.ip_address(),
+          resetUrl,
+        }).catch(() => false);
       }
     }
 
     return true;
   }
+
+  // -----------------------------------------------------------------
+  // Password reset abuse controls
+  // -----------------------------------------------------------------
+
+  private async count_reset_attempts(
+    target_table: string,
+    field: "identifier" | "ip_address",
+    value: string,
+    since: number
+  ): Promise<number> {
+    const rows = (await this.db.query_bind(
+      `SELECT COUNT(*) as cnt FROM password_reset_attempts
+        WHERE target_table = :target_table
+          AND ${quote_id(field)} = :value
+          AND attempted_at > :since`,
+      { target_table, value, since },
+      "object"
+    )) as Array<{ cnt: number }>;
+
+    return rows.length > 0 ? Number(rows[0].cnt) : 0;
+  }
+
+  /** Whether another reset request is allowed for this identifier or IP. */
+  async password_reset_throttled(
+    identifier: string,
+    user_level_id: number
+  ): Promise<boolean> {
+    await ensure_cms_schema();
+
+    const config = this.get_level_config(user_level_id);
+    const window_seconds = 60 * 60;
+    const max_per_identifier = 3;
+    const max_per_ip = 10;
+    const cutoff = now_seconds() - window_seconds;
+
+    await this.db.query_bind(
+      "DELETE FROM password_reset_attempts WHERE attempted_at < :cutoff",
+      { cutoff }
+    );
+
+    const normalized = identifier.trim().toLowerCase();
+
+    if (
+      (await this.count_reset_attempts(
+        config.target_table,
+        "identifier",
+        normalized,
+        cutoff
+      )) >= max_per_identifier
+    ) {
+      return true;
+    }
+
+    const ip = this.ip_address();
+
+    if (ip === "") {
+      return false;
+    }
+
+    return (
+      (await this.count_reset_attempts(
+        config.target_table,
+        "ip_address",
+        ip,
+        cutoff
+      )) >= max_per_ip
+    );
+  }
+
+  /** Record a reset request whether or not the account exists. */
+  async record_password_reset_attempt(
+    identifier: string,
+    user_level_id: number
+  ): Promise<void> {
+    await ensure_cms_schema();
+
+    const config = this.get_level_config(user_level_id);
+
+    await this.db.insert(
+      {
+        target_table: config.target_table,
+        identifier: identifier.trim().toLowerCase(),
+        ip_address: this.ip_address(),
+        attempted_at: now_seconds(),
+      },
+      "password_reset_attempts"
+    );
+  }
+
+  /** Best-effort audit record. Never lets a logging failure break auth. */
+  async audit_account(
+    action: string,
+    subject: string,
+    detail: string | null = null
+  ): Promise<void> {
+    try {
+      await this.db.insert(
+        {
+          id: crypto.randomUUID(),
+          actor_kind: "system",
+          actor_id: null,
+          action,
+          subject,
+          detail,
+          ip: this.ip_address(),
+          created_at: now_seconds(),
+        },
+        "cms_audit_log"
+      );
+    } catch {
+      // Audit is best effort; the authentication decision already happened.
+    }
+  }
+
   async send_reset_email(to_email: string, reset_link: string): Promise<boolean> {
     let body = "Hello,\n\n";
     body += "We received a request to reset your password.\n\n";
     body += "Click the link below to reset your password:\n";
     body += reset_link + "\n\n";
-    body += "This link will expire in 1 hour.\n\n";
+    body += "This link can be used once and expires in 30 minutes.\n\n";
     body += "If you did not request a password reset, you can safely ignore this email.\n";
 
     const html_body = body.replace(/\n/g, "<br />\n");
@@ -616,8 +838,10 @@ export class Login_model extends Model {
     return 0;
   }
 
-  /** Best-effort client IP address for rate-limit tracking. */
+  /** Client IP for rate-limit tracking, only when a proxy is trusted. */
   private ip_address(): string {
+    if (!TRUST_PROXY) return "";
+
     const ctx = get_context();
 
     const forwarded = ctx.headers.get("x-forwarded-for");
@@ -626,7 +850,7 @@ export class Login_model extends Model {
       if (first) return first;
     }
 
-    return ctx.headers.get("x-real-ip") ?? "127.0.0.1";
+    return ctx.headers.get("x-real-ip") ?? "";
   }
 }
 

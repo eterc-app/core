@@ -909,6 +909,14 @@ export async function list_app_pages(
   return rows.map(page_from_row);
 }
 
+export async function count_app_pages(appId: string): Promise<number> {
+  const rows = await query_rows<{ total: number | string }>(
+    `SELECT COUNT(*) AS total FROM cms_app_pages WHERE app_id = ?`,
+    [appId]
+  );
+  return Number(rows[0]?.total ?? 0);
+}
+
 export async function get_app_page(
   appId: string,
   pageSlug: string

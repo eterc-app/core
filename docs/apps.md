@@ -24,6 +24,10 @@
 | `/api/auth/sso/callback` | OIDC callback and share session cookie |
 | `/share/[token]` | Public read-only share page (token or SSO) |
 
+`/admin/apps` starts on the app list. Choosing an app stores it in
+`?app=<slug>` and opens its builder; the top-bar back action returns to the
+list.
+
 ## Feature flags
 
 All default to enabled:
@@ -68,6 +72,14 @@ array of strings or column objects. Query table widgets accept the same
 
 Column objects support `field`, `label`, `template`, `width` (`px`, `rem`,
 `em`, or `%`), `align` (`left`, `center`, `right`), and `visible`.
+
+## Page builder
+
+`/admin/apps` → page settings opens the visual builder. The left pane adds
+widgets and lists layers, the center pane is a 12-column canvas for desktop,
+tablet, and mobile (the active device edits its `md`/`sm` breakpoint), and the
+right pane edits the selected widget. Drag a block to move it, drag the corner
+handle to resize it, and select a block to duplicate or delete it.
 
 ## App logic
 

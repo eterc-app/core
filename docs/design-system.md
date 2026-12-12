@@ -248,8 +248,7 @@ Shell composition:
 ### Tables
 
 - Table text is 14 px; headers are 13 px semibold muted on `--surface-subtle`, 44 px tall.
-  `/admin/apps` is the documented exception: its table headers use the white `bg-control`
-  surface while the table borders and row rules stay unchanged.
+  Table borders and row rules stay unchanged.
 - Rows are 44 px tall with 1 px bottom borders and a subtle hover. Selected rows use `--muted`.
 - Every table sits directly on the gray working area. There is no white table card, outer
   border, radius, or elevation. Body rows are separated by 1 px horizontal rules; header cells

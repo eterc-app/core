@@ -2,13 +2,16 @@ import { csrf_check, csrf_token } from "@/engine/csrf";
 import { features } from "@/engine/features";
 import { Eterc } from "@/engine/controller";
 import "@/extensions";
-import { ENV } from "@/engine/config";
+import { ENV, TRUST_PROXY } from "@/engine/config";
 import { get_cms_project_settings } from "@/modules/cms/cms-project";
+import { get_login_access_state } from "@/modules/login/login-settings";
 import { portal_labels } from "@/modules/i18n/translations";
 import { get_context } from "@/engine/request-context";
 import { EtHttpError } from "@/engine/signals";
-import { redirect, site_url } from "@/engine/Url";
+import { redirect, site_url, public_url } from "@/engine/Url";
+import { password_breach_error } from "@/engine/password-policy";
 import { send_email } from "@/modules/eterc_email";
+import { send_login_notice } from "@/modules/account-notices";
 import {
   assert_field_access,
   apply_presets,
@@ -108,6 +111,7 @@ function body(): Record<string, unknown> {
 }
 
 function client_ip(): string {
+  if (!TRUST_PROXY) return "";
   const headers = get_context().headers;
   const forwarded = headers.get("x-forwarded-for") ?? "";
   if (forwarded) return forwarded.split(",")[0]!.trim();
@@ -148,6 +152,7 @@ export default class Portal extends Eterc {
       next: options.next ?? "",
       message: options.message ?? "",
       email: options.email ?? "",
+      signup: get_login_access_state().sign_up,
       labels,
     });
   }
@@ -156,7 +161,17 @@ export default class Portal extends Eterc {
     if (!features.portals()) throw new EtHttpError(404, "Portals are disabled.");
     const session = await get_portal_session();
     if (!session) {
-      return await this.login_view({ next: safe_next(query_value("next")) });
+      const messages: Record<string, string> = {
+        active: "Email verified. Sign in to continue.",
+        pending:
+          "Email verified. An administrator must approve your account before you can sign in.",
+        invalid: "That verification link is invalid or has already been used.",
+      };
+      const status = query_value("status");
+      return await this.login_view({
+        next: safe_next(query_value("next")),
+        message: messages[status] ?? "",
+      });
     }
     const apps = await list_apps_for_principal(portal_principal(session));
     if (apps.length === 1) redirect(`/portal/${apps[0]!.slug}`);
@@ -403,6 +418,13 @@ export default class Portal extends Eterc {
     });
   }
 
+  private async assert_password_not_breached(password: string): Promise<void> {
+    const error = await password_breach_error(password);
+    if (error !== null) {
+      throw new EtHttpError(400, error);
+    }
+  }
+
   async auth_login() {
     const email = post("email");
     const password = post("password");
@@ -415,6 +437,14 @@ export default class Portal extends Eterc {
       appId: null,
       ip: client_ip(),
       userAgent: get_context().headers.get("user-agent") ?? "",
+    });
+    void send_login_notice({
+      email: user.email,
+      ip: client_ip(),
+      userAgent: get_context().headers.get("user-agent") ?? "",
+      resetUrl: public_url("portal/forgot"),
+    }).catch(() => {
+      // Notices never affect sign-in.
     });
     if (next) redirect(next);
     if (appSlug) {
@@ -440,6 +470,7 @@ export default class Portal extends Eterc {
     if (password !== confirm) {
       throw new EtHttpError(400, "The passwords do not match.");
     }
+    await this.assert_password_not_breached(password);
     const user = await accept_portal_invite(token, {
       name: post("name"),
       password,
@@ -455,9 +486,10 @@ export default class Portal extends Eterc {
     const email = post("email").trim();
     if (!email) throw new EtHttpError(400, "Enter your email address.");
     const reset = await create_portal_password_reset(email);
-    let resetUrl = "";
-    if (reset.token) {
-      resetUrl = site_url(`/portal/reset/${reset.token}`);
+    const resetUrl = reset.token
+      ? public_url(`portal/reset/${reset.token}`)
+      : null;
+    if (resetUrl !== null) {
       await send_email(
         email,
         "Reset your portal password",
@@ -466,7 +498,7 @@ export default class Portal extends Eterc {
     }
     return this.templates.view("portal/forgot", {
       sent: true,
-      reset_url: ENV === "dev" && reset.token ? resetUrl : "",
+      reset_url: ENV === "dev" && resetUrl ? resetUrl : "",
     });
   }
 
@@ -477,6 +509,7 @@ export default class Portal extends Eterc {
     if (password !== confirm) {
       throw new EtHttpError(400, "The passwords do not match.");
     }
+    await this.assert_password_not_breached(password);
     await reset_portal_password(token, password);
     redirect("/portal?reset=1");
   }
@@ -488,6 +521,7 @@ export default class Portal extends Eterc {
     if (password !== post("confirm_password")) {
       throw new EtHttpError(400, "The passwords do not match.");
     }
+    await this.assert_password_not_breached(password);
     await change_portal_password(
       session.user.id,
       post("current_password"),

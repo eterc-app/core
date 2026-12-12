@@ -70,8 +70,6 @@ They override older examples in `docs/design-system.md` where the two disagree.
   white card.
 - Tables have no outer card, border, radius, or elevation. The table header uses
   the slightly darker `bg-surface-subtle`; body rows stay on the gray canvas.
-- Exception: `/admin/apps` table headers use the white control fill
-  (`bg-control`); the table borders and row rules stay unchanged.
 - Body rows are separated by a 1 px horizontal rule.
 - Header cells are separated by 1 px vertical rules.
 - The shared `Table` primitive and `.app-page table` rules enforce the surface,

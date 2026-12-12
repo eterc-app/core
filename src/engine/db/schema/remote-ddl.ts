@@ -149,6 +149,42 @@ function baseTables(dialect: DatabaseDialect): string[] {
       ${q("used")} ${int} NOT NULL DEFAULT 0,
       ${q("created_at")} ${int} NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS ${q("password_reset_attempts")} (
+      ${q("id")} ${autoPk(dialect)},
+      ${q("target_table")} ${text({ notNull: true })},
+      ${q("identifier")} ${text({ notNull: true })},
+      ${q("ip_address")} ${text({ notNull: true, defaultValue: "" })},
+      ${q("attempted_at")} ${int} NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${q("eterc_email_verifications")} (
+      ${q("id")} ${autoPk(dialect)},
+      ${q("target_table")} ${text({ notNull: true })},
+      ${q("target_id")} ${int} NOT NULL,
+      ${q("email")} ${text({ notNull: true })},
+      ${q("token")} ${text({ notNull: true })},
+      ${q("expiry_date")} ${int} NOT NULL,
+      ${q("used")} ${int} NOT NULL DEFAULT 0,
+      ${q("created_at")} ${int} NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${q("eterc_signup_attempts")} (
+      ${q("id")} ${autoPk(dialect)},
+      ${q("email")} ${text({ notNull: true })},
+      ${q("ip_address")} ${text({ notNull: true, defaultValue: "" })},
+      ${q("attempted_at")} ${int} NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${q("eterc_account_requests")} (
+      ${q("id")} ${autoPk(dialect)},
+      ${q("username")} ${text({ notNull: true })},
+      ${q("email")} ${text({ notNull: true })},
+      ${q("name")} ${text({ notNull: true, defaultValue: "" })},
+      ${q("message")} ${text({ long: true, notNull: true, defaultValue: "" })},
+      ${q("status")} ${text({ notNull: true, defaultValue: "pending_email" })},
+      ${q("verified_at")} ${int},
+      ${q("decided_at")} ${int},
+      ${q("decided_by")} ${int},
+      ${q("ip_address")} ${text({ notNull: true, defaultValue: "" })},
+      ${q("created_at")} ${int} NOT NULL
+    )`,
     `CREATE TABLE IF NOT EXISTS ${q("cms_migrations")} (
       ${q("id")} ${text({ primaryKey: true, notNull: true })},
       ${q("applied_at")} ${int} NOT NULL
@@ -901,6 +937,39 @@ async function indexes(adapter: IDatabaseAdapter): Promise<void> {
   await createIndex(adapter, "login_attempts_target_table_idx", "login_attempts", ["target_table"]);
   await createIndex(adapter, "login_attempts_identifier_idx", "login_attempts", ["identifier"]);
   await createIndex(adapter, "password_resets_token_idx", "password_resets", ["token"]);
+  await createIndex(adapter, "password_reset_attempts_lookup_idx", "password_reset_attempts", [
+    "target_table",
+    "identifier",
+    "attempted_at",
+  ]);
+  await createIndex(adapter, "password_reset_attempts_ip_idx", "password_reset_attempts", [
+    "ip_address",
+    "attempted_at",
+  ]);
+  await createIndex(adapter, "eterc_email_verifications_token_idx", "eterc_email_verifications", [
+    "token",
+  ]);
+  await createIndex(
+    adapter,
+    "eterc_email_verifications_target_idx",
+    "eterc_email_verifications",
+    ["target_table", "target_id", "created_at"]
+  );
+  await createIndex(adapter, "eterc_signup_attempts_email_idx", "eterc_signup_attempts", [
+    "email",
+    "attempted_at",
+  ]);
+  await createIndex(adapter, "eterc_signup_attempts_ip_idx", "eterc_signup_attempts", [
+    "ip_address",
+    "attempted_at",
+  ]);
+  await createIndex(adapter, "eterc_account_requests_status_idx", "eterc_account_requests", [
+    "status",
+    "created_at",
+  ]);
+  await createIndex(adapter, "eterc_account_requests_email_idx", "eterc_account_requests", [
+    "email",
+  ]);
   await createIndex(adapter, "cms_fields_collection_idx", "cms_fields", ["collection_id"]);
   await createIndex(adapter, "eterc_permissions_role_idx", "eterc_permissions", ["role_id"]);
   await createIndex(adapter, "eterc_api_keys_prefix_idx", "eterc_api_keys", ["key_prefix"]);

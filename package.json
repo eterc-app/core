@@ -14,7 +14,7 @@
     "url": "https://github.com/eterc-app/core/issues"
   },
   "eterc": {
-    "starterVersion": "0.1.0",
+    "starterVersion": "0.1.1",
     "channel": "16",
     "nextRange": ">=16.4.2 <17.0.0",
     "nextVersion": "16.5.1"

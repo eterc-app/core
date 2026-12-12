@@ -11,6 +11,7 @@ export const controllerLoaders: Record<
   welcome: () => import("@/modules/welcome/Welcome"),
   setup: () => import("@/modules/setup/Setup"),
   login: () => import("@/modules/login/Login"),
+  signup: () => import("@/modules/signup/Signup"),
   system_api: () => import("@/modules/system_api/System_api"),
   cms_api: () => import("@/modules/cms_api/Cms_api"),
   cms_admin: () => import("@/modules/cms_admin/Cms_admin"),

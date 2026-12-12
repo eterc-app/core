@@ -2,10 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Bell,
   Check,
   Clock,
-  Inbox,
   Loader2,
   MessageSquare,
   X,
@@ -57,7 +55,7 @@ export default function TaskInbox(props: TaskInboxProps) {
     initialComments = [],
     initialTab = "tasks",
   } = props;
-  const [tab, setTab] = useState<"tasks" | "notifications">(initialTab);
+  const tab = initialTab;
   const [tasks, setTasks] = useState<FlowTask[]>(initialTasks);
   const [notifications, setNotifications] = useState<FlowNotification[]>(
     initialNotifications
@@ -195,42 +193,18 @@ export default function TaskInbox(props: TaskInboxProps) {
 
   return (
     <div className="app-page">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="type-headline">Collaboration</p>
-          <h1 className="type-title">Tasks and notifications</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Approvals, reminders and workflow updates assigned to you.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            variant={tab === "tasks" ? "default" : "outline"}
-            onClick={() => setTab("tasks")}
-          >
-            <Inbox className="size-4" />
-            Tasks
-          </Button>
-          <Button
-            variant={tab === "notifications" ? "default" : "outline"}
-            onClick={() => setTab("notifications")}
-          >
-            <Bell className="size-4" />
-            Notifications
-          </Button>
-        </div>
-      </header>
-
       {tab === "tasks" ? (
+        tasks.length === 0 ? (
+          <div className="flex min-h-[60vh] items-center justify-center">
+            <p className="text-sm text-muted-foreground">
+              No tasks assigned to you.
+            </p>
+          </div>
+        ) : (
         <div className="grid gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
           <aside className="space-y-2">
-            {tasks.length === 0 ? (
-              <div className="bg-background p-6 text-sm text-muted-foreground">
-                No tasks assigned to you.
-              </div>
-            ) : (
-              tasks.map((task) => (
-                <button
+            {tasks.map((task) => (
+              <button
                   key={task.id}
                   type="button"
                   onClick={() => void selectTask(task)}
@@ -265,8 +239,7 @@ export default function TaskInbox(props: TaskInboxProps) {
                     {task.due_at ? `Due ${format_date(task.due_at)}` : "No due date"}
                   </div>
                 </button>
-              ))
-            )}
+              ))}
           </aside>
 
           <section className="min-w-0 bg-background">
@@ -394,6 +367,11 @@ export default function TaskInbox(props: TaskInboxProps) {
             )}
           </section>
         </div>
+        )
+      ) : notifications.length === 0 ? (
+        <div className="flex min-h-[60vh] items-center justify-center">
+          <p className="text-sm text-muted-foreground">No notifications yet.</p>
+        </div>
       ) : (
         <section className="space-y-3">
           <div className="flex justify-end">
@@ -409,12 +387,7 @@ export default function TaskInbox(props: TaskInboxProps) {
             </Button>
           </div>
           <div className="overflow-hidden bg-background">
-            {notifications.length === 0 ? (
-              <p className="p-6 text-sm text-muted-foreground">
-                No notifications yet.
-              </p>
-            ) : (
-              notifications.map((item) => (
+            {notifications.map((item) => (
                 <div
                   key={item.id}
                   className={`flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3 last:border-b-0 ${
@@ -451,8 +424,7 @@ export default function TaskInbox(props: TaskInboxProps) {
                     ) : null}
                   </div>
                 </div>
-              ))
-            )}
+              ))}
           </div>
         </section>
       )}

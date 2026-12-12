@@ -1,4 +1,4 @@
-import { BASE_URL } from "./config";
+import { BASE_URL, PUBLIC_ORIGIN } from "./config";
 import { get_context, previous_url as ctxPreviousUrl, current_url as ctxCurrentUrl } from "./request-context";
 import { EtRedirectSignal } from "./signals";
 import { to_public_path } from "./url-aliases";
@@ -11,6 +11,26 @@ export function site_url(path: string): string {
   const base = BASE_URL.endsWith("/") ? BASE_URL : BASE_URL + "/";
   const publicPath = to_public_path(path);
   return base.replace(/\/$/, "") + "/" + publicPath.replace(/^\//, "");
+}
+
+/**
+ * Absolute public URL for a framework path, or null when no canonical origin
+ * is configured. Use this for any link placed in an email: `site_url()` falls
+ * back to a relative path when `BASE_URL` is `/`, which no mail client can open.
+ */
+export function public_url(path: string): string | null {
+  if (/^https?:\/\//.test(path)) return path;
+  const origin = public_origin();
+  if (origin === null) return null;
+  const publicPath = to_public_path(path).replace(/^\//, "");
+  return `${origin}/${publicPath}`;
+}
+
+/** The configured canonical origin, or the absolute BASE_URL when it is one. */
+export function public_origin(): string | null {
+  if (PUBLIC_ORIGIN) return PUBLIC_ORIGIN;
+  if (/^https?:\/\//i.test(BASE_URL)) return BASE_URL.replace(/\/+$/, "");
+  return null;
 }
 export function redirect(target: string): never {
   throw new EtRedirectSignal(site_url(target));

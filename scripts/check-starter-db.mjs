@@ -29,7 +29,11 @@ export const BASE_TABLES = [
   "eterc_tokens",
   "eterc_user_levels",
   "eterc_users",
+  "eterc_email_verifications",
+  "eterc_signup_attempts",
+  "eterc_account_requests",
   "login_attempts",
+  "password_reset_attempts",
   "password_resets",
 ];
 

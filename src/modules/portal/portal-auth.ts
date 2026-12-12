@@ -439,7 +439,9 @@ export async function verify_portal_login(
     throw new EtHttpError(
       403,
       user.status === "invited"
-        ? "Accept your invitation before signing in."
+        ? user.email_verified_at !== null
+          ? "Your account is awaiting administrator approval."
+          : "Accept your invitation before signing in."
         : "This account is disabled."
     );
   }

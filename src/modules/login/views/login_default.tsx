@@ -78,6 +78,8 @@ export function LoginDefault({ data }: EtViewProps) {
   const loginUrl = String(data.login_url ?? "");
   const forgotUrl =
     typeof data.forgot_password_url === "string" ? data.forgot_password_url : null;
+  const signUpUrl =
+    typeof data.sign_up_url === "string" ? data.sign_up_url : null;
   const brand = (data.brand as LoginBrandSettings | undefined) ?? FALLBACK_BRAND;
   const background =
     (data.background as LoginBackgroundSettings | undefined) ?? FALLBACK_BACKGROUND;
@@ -211,6 +213,17 @@ export function LoginDefault({ data }: EtViewProps) {
                   ))}
                 </div>
               </div>
+            ) : null}
+
+            {signUpUrl !== null ? (
+              <p className="mt-6 text-center text-sm">
+                <a
+                  className="font-semibold text-foreground underline-offset-4 hover:underline"
+                  href={site_url(signUpUrl)}
+                >
+                  Create account
+                </a>
+              </p>
             ) : null}
 
             <div className="mt-8 flex items-center justify-between gap-3 text-xs text-muted-foreground">

@@ -1,7 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DATA_DIR } from "@/engine/paths";
+import { public_origin } from "@/engine/Url";
+import { Eterc_email } from "@/modules/eterc_email/Eterc_email";
+import {
+  DEFAULT_LOGIN_ACCESS,
+  login_access_state as compute_login_access_state,
+  normalize_login_access,
+} from "./login-access";
 import type {
+  LoginAccessState,
   LoginBackgroundSettings,
   LoginBackgroundType,
   LoginBrandSettings,
@@ -28,7 +36,7 @@ const COLOR_PATTERN =
   /^(?:#[0-9a-f]{3,8}|rgba?\(\s*[\d.%\s,/]+\)|hsla?\(\s*[\d.%\s,/deg]+\)|oklch\([^)]+\)|[a-z]{3,24})$/i;
 
 export const DEFAULT_LOGIN_SETTINGS: LoginSettingsFile = {
-  version: 1,
+  version: 2,
   brand: {
     name: "Eterc",
     subtitle: "Private CMS workspace",
@@ -53,6 +61,7 @@ export const DEFAULT_LOGIN_SETTINGS: LoginSettingsFile = {
     github: { enabled: false, client_id: "" },
     google: { enabled: false, client_id: "" },
   },
+  access: DEFAULT_LOGIN_ACCESS,
   updated_at: null,
 };
 
@@ -185,7 +194,7 @@ function normalize_settings(value: unknown): LoginSettingsFile {
   const social = is_record(record.social) ? record.social : {};
 
   return {
-    version: 1,
+    version: 2,
     brand: normalize_brand(record.brand),
     background: normalize_background(record.background),
     social: {
@@ -196,6 +205,7 @@ function normalize_settings(value: unknown): LoginSettingsFile {
       github: normalize_provider(social.github),
       google: normalize_provider(social.google),
     },
+    access: normalize_login_access(record.access),
     updated_at:
       typeof record.updated_at === "number" && Number.isFinite(record.updated_at)
         ? record.updated_at
@@ -235,7 +245,7 @@ export function get_login_settings(): LoginRuntimeSettings {
   const secrets = read_secrets();
 
   return {
-    version: 1,
+    version: 2,
     brand: file.brand,
     background: file.background,
     social: {
@@ -243,8 +253,49 @@ export function get_login_settings(): LoginRuntimeSettings {
       github: runtime_provider(file.social.github, secrets.github),
       google: runtime_provider(file.social.google, secrets.google),
     },
+    access: file.access,
     updated_at: file.updated_at,
   };
+}
+
+/** Whether a transactional email provider is configured. */
+export function email_is_configured(): boolean {
+  try {
+    return new Eterc_email().is_configured();
+  } catch {
+    return false;
+  }
+}
+
+function disabled_by_env(name: string): boolean {
+  const value = process.env[name];
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "0" || normalized === "false" || normalized === "off";
+}
+
+/**
+ * Prerequisites for anything that emails a link: a provider and an absolute
+ * origin. `BASE_URL = "/"` cannot produce a link a mail client can open.
+ */
+export function password_reset_prerequisites(): boolean {
+  return (
+    !disabled_by_env("ET_PASSWORD_RESET_ENABLED") &&
+    email_is_configured() &&
+    public_origin() !== null
+  );
+}
+
+/** Effective access state after env overrides and prerequisites. */
+export function get_login_access_state(
+  settings: LoginRuntimeSettings = get_login_settings()
+): LoginAccessState {
+  return compute_login_access_state({
+    settings: settings.access,
+    email_configured: email_is_configured(),
+    public_origin: public_origin() !== null,
+    env: process.env,
+  });
 }
 
 /** Whether a provider has everything needed to start an OAuth transaction. */
@@ -274,5 +325,6 @@ export function get_public_login_settings(): LoginPublicSettings {
     brand: settings.brand,
     background: settings.background,
     providers,
+    access: get_login_access_state(settings),
   };
 }

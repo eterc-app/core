@@ -1,15 +1,24 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import {
   ArrowDown,
   ArrowUp,
-  GripVertical,
+  Copy,
+  Grid3x3,
+  Image as ImageIcon,
+  LayoutGrid,
+  Monitor,
+  MousePointerClick,
   Pencil,
   Plus,
+  Smartphone,
+  Tablet,
   Trash2,
 } from "lucide-react";
 import { useConfirm } from "@/components/app/ConfirmDialog";
+import { EmptyState } from "@/components/app/EmptyState";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -22,6 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import type { CmsAppPage, CmsAppQuery } from "@/modules/cms/cms-apps";
 import type { CmsRole } from "@/modules/cms/cms-types";
 import {
@@ -106,6 +116,217 @@ function widget_summary(widget: ObjectRecord): string {
   if (type === "refund") return as_text(props.sale_id, "Refund");
   if (type === "print") return as_text(props.format, "Print");
   return type;
+}
+
+type CanvasDevice = "desktop" | "tablet" | "mobile";
+
+interface CanvasSlot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const CANVAS_ROW_UNIT = 36;
+const CANVAS_DEVICES: Array<{
+  value: CanvasDevice;
+  label: string;
+  icon: typeof Monitor;
+  frame: string;
+}> = [
+  { value: "desktop", label: "Desktop", icon: Monitor, frame: "max-w-[980px]" },
+  { value: "tablet", label: "Tablet", icon: Tablet, frame: "max-w-[680px]" },
+  { value: "mobile", label: "Mobile", icon: Smartphone, frame: "max-w-[390px]" },
+];
+
+function clamp_number(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function canvas_slot(widget: ObjectRecord, device: CanvasDevice): CanvasSlot {
+  const layout = is_object(widget.layout) ? widget.layout : {};
+  const base: CanvasSlot = {
+    x: clamp_number(Math.trunc(as_number(layout.x, 0)), 0, 11),
+    y: Math.max(0, Math.trunc(as_number(layout.y, 0))),
+    w: clamp_number(Math.trunc(as_number(layout.w, 12)), 1, 12),
+    h: Math.max(1, Math.trunc(as_number(layout.h, 2))),
+  };
+  base.w = Math.min(base.w, 12 - base.x);
+  if (device === "desktop") return base;
+  const key = device === "tablet" ? "md" : "sm";
+  const breakpoints = is_object(layout.breakpoints) ? layout.breakpoints : {};
+  const entry = is_object(breakpoints[key]) ? breakpoints[key] : {};
+  const x =
+    entry.x === undefined
+      ? base.x
+      : clamp_number(Math.trunc(as_number(entry.x, base.x)), 0, 11);
+  const w =
+    entry.w === undefined
+      ? base.w
+      : clamp_number(Math.trunc(as_number(entry.w, base.w)), 1, 12);
+  return {
+    x,
+    y:
+      entry.y === undefined
+        ? base.y
+        : Math.max(0, Math.trunc(as_number(entry.y, base.y))),
+    h:
+      entry.h === undefined
+        ? base.h
+        : Math.max(1, Math.trunc(as_number(entry.h, base.h))),
+    w: Math.min(w, 12 - x),
+  };
+}
+
+function apply_canvas_slot(
+  widget: ObjectRecord,
+  device: CanvasDevice,
+  slot: CanvasSlot
+): ObjectRecord {
+  const layout = is_object(widget.layout) ? { ...widget.layout } : {};
+  if (device === "desktop") {
+    layout.x = slot.x;
+    layout.y = slot.y;
+    layout.w = slot.w;
+    layout.h = slot.h;
+  } else {
+    const key = device === "tablet" ? "md" : "sm";
+    const breakpoints = is_object(layout.breakpoints)
+      ? { ...layout.breakpoints }
+      : {};
+    const entry = is_object(breakpoints[key]) ? { ...breakpoints[key] } : {};
+    entry.x = slot.x;
+    entry.y = slot.y;
+    entry.w = slot.w;
+    entry.h = slot.h;
+    breakpoints[key] = entry;
+    layout.breakpoints = breakpoints;
+  }
+  return { ...widget, layout };
+}
+
+function default_widget_height(type: string): number {
+  if (type === "heading" || type === "button" || type === "metric") return 2;
+  if (type === "text" || type === "input" || type === "select") return 3;
+  if (type === "image" || type === "card") return 4;
+  if (type === "query_table" || type === "collection_grid" || type === "report") {
+    return 5;
+  }
+  return 3;
+}
+
+function CanvasWidgetPreview({ widget }: { widget: ObjectRecord }) {
+  const type = as_text(widget.type, "widget");
+  const props = is_object(widget.props) ? widget.props : {};
+  const label = app_widget_definition(type)?.label ?? type;
+
+  if (type === "heading") {
+    return (
+      <div className="line-clamp-2 px-3 py-2 text-base font-semibold leading-tight">
+        {as_text(props.text, "Heading")}
+      </div>
+    );
+  }
+  if (type === "text") {
+    return (
+      <p className="line-clamp-3 px-3 py-2 text-sm text-muted-foreground">
+        {as_text(props.text, "Text paragraph")}
+      </p>
+    );
+  }
+  if (type === "metric" || type === "query_metric") {
+    return (
+      <div className="px-3 py-2">
+        <p className="truncate text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {as_text(props.label, "Metric")}
+        </p>
+        <p className="truncate text-lg font-semibold leading-tight">
+          {type === "query_metric"
+            ? as_text(props.query, "—")
+            : as_text(props.value, "0")}
+        </p>
+      </div>
+    );
+  }
+  if (type === "button") {
+    return (
+      <div className="p-2">
+        <span className="inline-flex h-7 items-center rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground">
+          {as_text(props.label ?? props.text, "Button")}
+        </span>
+      </div>
+    );
+  }
+  if (type === "card") {
+    return (
+      <div className="grid gap-1 px-3 py-2">
+        <p className="truncate text-sm font-semibold">
+          {as_text(props.title, "Card")}
+        </p>
+        <p className="line-clamp-2 text-xs text-muted-foreground">
+          {as_text(props.text, "")}
+        </p>
+      </div>
+    );
+  }
+  if (type === "input" || type === "select" || type === "number_input") {
+    return (
+      <div className="grid gap-1 px-3 py-2">
+        <p className="truncate text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {as_text(props.label, label)}
+        </p>
+        <div className="flex h-7 items-center rounded-md border border-input bg-control px-2 text-xs text-muted-foreground">
+          {type === "select" ? "Select" : "Text"}
+        </div>
+      </div>
+    );
+  }
+  if (type === "image") {
+    return (
+      <div className="flex h-full min-h-16 items-center justify-center bg-surface-subtle text-muted-foreground">
+        <ImageIcon className="size-5" />
+      </div>
+    );
+  }
+  if (
+    type === "query_table" ||
+    type === "query_record" ||
+    type === "collection_grid" ||
+    type === "report"
+  ) {
+    return (
+      <div className="grid gap-1 p-2">
+        {[0, 1, 2].map((row) => (
+          <div key={row} className="flex items-center gap-1">
+            <span className="h-2 flex-1 rounded-sm bg-border" />
+            <span className="h-2 w-8 rounded-sm bg-border" />
+            <span className="h-2 w-6 rounded-sm bg-border" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (type === "container") {
+    return (
+      <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+        <LayoutGrid className="size-3.5" />
+        <span className="truncate">Container</span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2 px-3 py-2 text-xs">
+      <span className="grid size-6 shrink-0 place-items-center rounded-md border border-border bg-surface-subtle text-muted-foreground">
+        <LayoutGrid className="size-3.5" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{label}</span>
+        <span className="block truncate text-xs text-muted-foreground">
+          {widget_summary(widget)}
+        </span>
+      </span>
+    </div>
+  );
 }
 
 function action_summary(action: ActionRecord): string {
@@ -984,11 +1205,17 @@ export function PageDesigner({
 }) {
   const { confirm, dialog } = useConfirm();
   const is_container = mode === "container";
-  const [editingWidget, setEditingWidget] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingAction, setEditingAction] = useState<string | null>(null);
-  const [newType, setNewType] = useState("heading");
   const [widgetQuery, setWidgetQuery] = useState("");
-  const [draggingWidget, setDraggingWidget] = useState<number | null>(null);
+  const [device, setDevice] = useState<CanvasDevice>("desktop");
+  const [showGrid, setShowGrid] = useState(true);
+  const [interaction, setInteraction] = useState<{
+    id: string;
+    index: number;
+    layout: CanvasSlot;
+  } | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
 
   const widgets = useMemo(
     () =>
@@ -1018,6 +1245,30 @@ export function PageDesigner({
     [widgets]
   );
 
+  const selectedIndex = widgets.findIndex(
+    (widget, index) => widget_id(widget, index) === selectedId
+  );
+  const selectedWidget = selectedIndex >= 0 ? widgets[selectedIndex] : null;
+  const paletteGroups = useMemo(() => {
+    const needle = widgetQuery.trim().toLowerCase();
+    const groups = new Map<string, typeof APP_WIDGET_DEFINITIONS>();
+    for (const definition of APP_WIDGET_DEFINITIONS) {
+      if (
+        needle &&
+        !`${definition.label} ${definition.type} ${definition.category ?? ""}`
+          .toLowerCase()
+          .includes(needle)
+      ) {
+        continue;
+      }
+      const key = definition.category ?? "Basic";
+      const list = groups.get(key) ?? [];
+      list.push(definition);
+      groups.set(key, list);
+    }
+    return Array.from(groups.entries());
+  }, [widgetQuery]);
+
   const setWidgets = (next: ObjectRecord[]) => {
     onChange({ ...settings, widgets: next });
   };
@@ -1025,10 +1276,38 @@ export function PageDesigner({
     onChange({ ...settings, actions: next });
   };
 
-  const addWidget = () => {
-    const widget = new_app_widget(newType);
-    setWidgets([...widgets, widget]);
-    setEditingWidget(widget.id);
+  const addWidget = (type: string) => {
+    const widget = new_app_widget(type);
+    const bottom = widgets.reduce((max, entry) => {
+      const layout = is_object(entry.layout) ? entry.layout : {};
+      return Math.max(
+        max,
+        Math.max(0, as_number(layout.y, 0)) + Math.max(1, as_number(layout.h, 2))
+      );
+    }, 0);
+    const created = {
+      ...widget,
+      layout: { x: 0, y: bottom, w: 12, h: default_widget_height(type) },
+    };
+    setWidgets([...widgets, created]);
+    setSelectedId(widget.id);
+  };
+
+  const duplicateWidget = (index: number) => {
+    const widget = widgets[index];
+    if (!widget) return;
+    const slot = canvas_slot(widget, device);
+    const id = new_app_widget(as_text(widget.type, "text")).id;
+    const nextSlot = { ...slot, y: slot.y + slot.h };
+    let copy: ObjectRecord = { ...widget, id };
+    copy = apply_canvas_slot(copy, "desktop", nextSlot);
+    if (device !== "desktop") {
+      copy = apply_canvas_slot(copy, device, nextSlot);
+    }
+    const next = [...widgets];
+    next.splice(index + 1, 0, copy);
+    setWidgets(next);
+    setSelectedId(id);
   };
 
   const moveWidget = (index: number, direction: -1 | 1) => {
@@ -1036,15 +1315,6 @@ export function PageDesigner({
     if (target < 0 || target >= widgets.length) return;
     const next = [...widgets];
     [next[index], next[target]] = [next[target], next[index]];
-    setWidgets(next);
-  };
-
-  const reorderWidget = (from: number, to: number) => {
-    if (from === to || from < 0 || to < 0 || to >= widgets.length) return;
-    const next = [...widgets];
-    const [moved] = next.splice(from, 1);
-    if (!moved) return;
-    next.splice(to, 0, moved);
     setWidgets(next);
   };
 
@@ -1059,7 +1329,7 @@ export function PageDesigner({
     });
     if (!approved) return;
     setWidgets(widgets.filter((_, entry) => entry !== index));
-    if (editingWidget === widget_id(widget, index)) setEditingWidget(null);
+    if (selectedId === widget_id(widget, index)) setSelectedId(null);
   };
 
   const updateWidget = (
@@ -1067,6 +1337,63 @@ export function PageDesigner({
     patch: (widget: ObjectRecord) => ObjectRecord
   ) => {
     setWidgets(widgets.map((widget, entry) => (entry === index ? patch(widget) : widget)));
+  };
+
+  const beginCanvasInteraction = (
+    event: ReactPointerEvent<HTMLElement>,
+    index: number,
+    mode: "move" | "resize"
+  ) => {
+    if (disabled || event.button !== 0) return;
+    if (
+      mode === "move" &&
+      (event.target as HTMLElement).closest("[data-canvas-control]")
+    ) {
+      return;
+    }
+    const widget = widgets[index];
+    const canvas = canvasRef.current;
+    if (!widget || !canvas) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const id = widget_id(widget, index);
+    setSelectedId(id);
+    const start = canvas_slot(widget, device);
+    const rect = canvas.getBoundingClientRect();
+    const cell = Math.max(1, rect.width / 12);
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let latest = start;
+    setInteraction({ id, index, layout: start });
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = Math.round((moveEvent.clientX - startX) / cell);
+      const dy = Math.round((moveEvent.clientY - startY) / CANVAS_ROW_UNIT);
+      latest =
+        mode === "move"
+          ? {
+              ...start,
+              x: clamp_number(start.x + dx, 0, 12 - start.w),
+              y: Math.max(0, start.y + dy),
+            }
+          : {
+              ...start,
+              w: clamp_number(start.w + dx, 1, 12 - start.x),
+              h: Math.max(1, start.h + dy),
+            };
+      setInteraction({ id, index, layout: latest });
+    };
+    const finish = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      updateWidget(index, (current) =>
+        apply_canvas_slot(current, device, latest)
+      );
+      setInteraction(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish, { once: true });
+    window.addEventListener("pointercancel", finish, { once: true });
   };
 
   const addAction = () => {
@@ -1105,285 +1432,296 @@ export function PageDesigner({
   return (
     <div className="grid gap-4">
       {dialog}
-      <section className="grid gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">Canvas</h3>
-          <p className="text-xs text-muted-foreground">
-            Drag blocks to move. Use − and + to resize.
-          </p>
-        </div>
-        {widgets.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Add a widget to start positioning it.
-          </p>
-        ) : (
-          <div
-            className="grid grid-cols-12 auto-rows-[32px] gap-1 border border-border bg-background p-2"
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => {
-              event.preventDefault();
-              if (draggingWidget === null) return;
-              const rect = event.currentTarget.getBoundingClientRect();
-              const x = Math.max(
-                0,
-                Math.min(11, Math.floor(((event.clientX - rect.left) / rect.width) * 12))
-              );
-              const y = Math.max(
-                0,
-                Math.floor((event.clientY - rect.top) / 33)
-              );
-              updateWidget(draggingWidget, (current) => {
-                const layout = is_object(current.layout)
-                  ? { ...current.layout }
-                  : {};
-                const width = Math.max(1, as_number(layout.w, 4));
-                layout.x = x;
-                layout.y = y;
-                layout.w = Math.min(width, 12 - x);
-                return { ...current, layout };
-              });
-              setDraggingWidget(null);
-            }}
-          >
-            {widgets.map((widget, index) => {
-              const layout = is_object(widget.layout) ? widget.layout : {};
-              const x = Math.max(0, Math.min(11, as_number(layout.x, 0)));
-              const y = Math.max(0, as_number(layout.y, 0));
-              const w = Math.max(1, Math.min(12 - x, as_number(layout.w, 4)));
-              const h = Math.max(1, Math.min(8, as_number(layout.h, 2)));
-              const cellStyle = {
-                gridColumn: `${x + 1} / span ${w}`,
-                gridRow: `${y + 1} / span ${h}`,
-              };
-              return (
-                <div
-                  key={`canvas-${widget_id(widget, index)}`}
-                  draggable={!disabled}
-                  onDragStart={() => setDraggingWidget(index)}
-                  onDragEnd={() => setDraggingWidget(null)}
-                  className={`relative cursor-grab overflow-hidden border border-border bg-surface-subtle px-2 py-1 text-xs ${
-                    draggingWidget === index ? "opacity-60" : ""
-                  }`}
-                  style={cellStyle}
-                >
-                  <div className="truncate font-medium">
-                    {app_widget_definition(as_text(widget.type))?.label ??
-                      as_text(widget.type, "Widget")}
-                  </div>
-                  <div className="truncate text-muted-foreground">
-                    {widget_summary(widget)}
-                  </div>
-                  <div
-                    role="button"
-                    tabIndex={-1}
-                    aria-label="Resize widget"
-                    title="Resize widget"
-                    className="absolute bottom-0 right-0 size-3 cursor-nwse-resize border border-border bg-control"
-                    onPointerDown={(event) => {
-                      if (disabled) return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      const rect =
-                        event.currentTarget.parentElement?.getBoundingClientRect();
-                      if (!rect) return;
-                      const startX = event.clientX;
-                      const startY = event.clientY;
-                      const startW = w;
-                      const startH = h;
-                      const cellW = rect.width / Math.max(1, w);
-                      const cellH = rect.height / Math.max(1, h);
-                      const onMove = (move: PointerEvent) => {
-                        const nextW = Math.max(
-                          1,
-                          Math.min(12 - x, startW + Math.round((move.clientX - startX) / cellW))
-                        );
-                        const nextH = Math.max(
-                          1,
-                          Math.min(8, startH + Math.round((move.clientY - startY) / cellH))
-                        );
-                        updateWidget(index, (current) => {
-                          const layout = is_object(current.layout)
-                            ? { ...current.layout }
-                            : {};
-                          layout.w = nextW;
-                          layout.h = nextH;
-                          return { ...current, layout };
-                        });
-                      };
-                      const onUp = () => {
-                        window.removeEventListener("pointermove", onMove);
-                      };
-                      window.addEventListener("pointermove", onMove);
-                      window.addEventListener("pointerup", onUp, { once: true });
-                      window.addEventListener("pointercancel", onUp, {
-                        once: true,
-                      });
-                    }}
-                  />
-                  <div className="absolute bottom-1 right-5 flex gap-1">
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="outline"
-                      aria-label="Narrower"
-                      onClick={() =>
-                        updateWidget(index, (current) => {
-                          const next = is_object(current.layout)
-                            ? { ...current.layout }
-                            : {};
-                          next.w = Math.max(1, as_number(next.w, 4) - 1);
-                          return { ...current, layout: next };
-                        })
-                      }
-                      disabled={disabled || w <= 1}
-                    >
-                      −
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="outline"
-                      aria-label="Wider"
-                      onClick={() =>
-                        updateWidget(index, (current) => {
-                          const next = is_object(current.layout)
-                            ? { ...current.layout }
-                            : {};
-                          next.w = Math.min(
-                            12 - as_number(next.x, 0),
-                            as_number(next.w, 4) + 1
-                          );
-                          return { ...current, layout: next };
-                        })
-                      }
-                      disabled={disabled || w >= 12}
-                    >
-                      +
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="outline"
-                      aria-label="Shorter"
-                      onClick={() =>
-                        updateWidget(index, (current) => {
-                          const next = is_object(current.layout)
-                            ? { ...current.layout }
-                            : {};
-                          next.h = Math.max(1, as_number(next.h, 2) - 1);
-                          return { ...current, layout: next };
-                        })
-                      }
-                      disabled={disabled || h <= 1}
-                    >
-                      ↑
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="outline"
-                      aria-label="Taller"
-                      onClick={() =>
-                        updateWidget(index, (current) => {
-                          const next = is_object(current.layout)
-                            ? { ...current.layout }
-                            : {};
-                          next.h = Math.min(8, as_number(next.h, 2) + 1);
-                          return { ...current, layout: next };
-                        })
-                      }
-                      disabled={disabled || h >= 8}
-                    >
-                      ↓
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+      <div
+        className={cn(
+          "grid gap-3",
+          is_container
+            ? undefined
+            : "xl:grid-cols-[15rem_minmax(0,1fr)_20rem]"
         )}
-      </section>
-      <section className="grid gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">Widgets</h3>
-          <div className="flex items-center gap-2">
+      >
+        <aside className="grid min-w-0 content-start gap-3">
+          <div className="grid gap-2">
+            <h3 className="text-sm font-semibold">Widgets</h3>
             <Input
               value={widgetQuery}
               onChange={(event) => setWidgetQuery(event.target.value)}
-              placeholder="Search widgets"
-              className="h-8 w-40"
+              placeholder="Search"
+              aria-label="Search widgets"
+              className="h-8"
             />
-            <Select
-              value={newType}
-              onValueChange={setNewType}
-              disabled={disabled}
-            >
-              <SelectTrigger size="sm" className="w-40">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {APP_WIDGET_DEFINITIONS.filter((definition) =>
-                  `${definition.label} ${definition.type} ${definition.category ?? ""}`
-                    .toLowerCase()
-                    .includes(widgetQuery.trim().toLowerCase())
-                ).map((definition) => (
-                  <SelectItem key={definition.type} value={definition.type}>
-                    {definition.category
-                      ? `${definition.category} · ${definition.label}`
-                      : definition.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div className="app-scrollbar max-h-64 overflow-y-auto border border-border bg-background">
+              {paletteGroups.map(([group, definitions]) => (
+                <div
+                  key={group}
+                  className="border-b border-border last:border-b-0"
+                >
+                  <p className="px-2 pt-2 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    {group}
+                  </p>
+                  <div className="p-1">
+                    {definitions.map((definition) => (
+                      <button
+                        key={definition.type}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => addWidget(definition.type)}
+                        className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                      >
+                        <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="min-w-0 flex-1 truncate">
+                          {definition.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {paletteGroups.length === 0 ? (
+                <p className="px-3 py-4 text-sm text-muted-foreground">
+                  No widgets.
+                </p>
+              ) : null}
+            </div>
+          </div>
+          <div className="grid gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">Layers</h3>
+              <span className="text-xs text-muted-foreground">
+                {widgets.length}
+              </span>
+            </div>
+            <div className="app-scrollbar max-h-64 overflow-y-auto border border-border bg-background">
+              {widgets.length === 0 ? (
+                <p className="px-3 py-4 text-sm text-muted-foreground">
+                  No widgets.
+                </p>
+              ) : (
+                widgets.map((widget, index) => {
+                  const id = widget_id(widget, index);
+                  const definition = app_widget_definition(
+                    as_text(widget.type)
+                  );
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSelectedId(id)}
+                      className={cn(
+                        "flex h-9 w-full items-center gap-2 border-b border-border px-2 text-left text-sm last:border-b-0",
+                        id === selectedId
+                          ? "bg-muted font-medium"
+                          : "hover:bg-muted/60"
+                      )}
+                    >
+                      <LayoutGrid className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {definition?.label ??
+                          as_text(widget.type, "Widget")}
+                      </span>
+                      <span className="max-w-24 truncate text-xs text-muted-foreground">
+                        {widget_summary(widget)}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </aside>
+        <section className="grid min-w-0 content-start gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              {CANVAS_DEVICES.map((entry) => {
+                const Icon = entry.icon;
+                return (
+                  <Button
+                    key={entry.value}
+                    type="button"
+                    size="icon-sm"
+                    variant={
+                      device === entry.value ? "secondary" : "ghost"
+                    }
+                    aria-label={entry.label}
+                    title={entry.label}
+                    aria-pressed={device === entry.value}
+                    onClick={() => setDevice(entry.value)}
+                  >
+                    <Icon className="size-4" />
+                  </Button>
+                );
+              })}
+            </div>
             <Button
-              size="sm"
-              variant="outline"
-              onClick={addWidget}
-              disabled={disabled}
+              type="button"
+              size="icon-sm"
+              variant={showGrid ? "secondary" : "ghost"}
+              aria-label="Grid"
+              title="Grid"
+              aria-pressed={showGrid}
+              onClick={() => setShowGrid((current) => !current)}
             >
-              <Plus className="size-3.5" />
-              Widget
+              <Grid3x3 className="size-4" />
             </Button>
           </div>
-        </div>
+          <div className="overflow-auto border border-border bg-surface-subtle p-3">
+            <div
+              className={cn(
+                "mx-auto border border-border bg-background",
+                CANVAS_DEVICES.find((entry) => entry.value === device)?.frame
+              )}
+            >
+              <div className="flex h-8 items-center justify-between border-b border-border px-3 text-xs text-muted-foreground">
+                <span className="flex items-center gap-1.5">
+                  <span className="size-2 rounded-full border border-border bg-muted" />
+                  <span className="size-2 rounded-full border border-border bg-muted" />
+                  <span className="size-2 rounded-full border border-border bg-muted" />
+                </span>
+                <span className="font-medium">
+                  {CANVAS_DEVICES.find((entry) => entry.value === device)?.label}
+                </span>
+              </div>
+              <div className="p-2">
+                <div
+                  ref={canvasRef}
+                  className="relative grid min-h-[360px] grid-cols-12 auto-rows-[32px] gap-1"
+                  onClick={() => setSelectedId(null)}
+                >
+                  {showGrid ? (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 grid grid-cols-12 gap-1"
+                    >
+                      {Array.from({ length: 12 }).map((_, column) => (
+                        <div
+                          key={column}
+                          className="border-x border-dashed border-border"
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                  {widgets.length === 0 ? (
+                    <div className="col-span-12 row-span-4 flex items-center justify-center border border-dashed border-border text-sm text-muted-foreground">
+                      No widgets
+                    </div>
+                  ) : (
+                    widgets.map((widget, index) => {
+                      const id = widget_id(widget, index);
+                      const slot =
+                        interaction?.id === id
+                          ? interaction.layout
+                          : canvas_slot(widget, device);
+                      const active = id === selectedId;
+                      return (
+                        <div
+                          key={id}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`${app_widget_definition(as_text(widget.type))?.label ?? "Widget"} widget`}
+                          onPointerDown={(event) =>
+                            beginCanvasInteraction(event, index, "move")
+                          }
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSelectedId(id);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              setSelectedId(id);
+                            }
+                          }}
+                          className={cn(
+                            "group relative z-10 cursor-grab touch-none overflow-hidden border bg-background text-left transition-shadow",
+                            active
+                              ? "border-2 border-primary"
+                              : "border border-border hover:border-primary"
+                          )}
+                          style={{
+                            gridColumn: `${slot.x + 1} / span ${slot.w}`,
+                            gridRow: `${slot.y + 1} / span ${slot.h}`,
+                          }}
+                        >
+                          <CanvasWidgetPreview widget={widget} />
+                          {active ? (
+                            <>
+                              <div
+                                data-canvas-control
+                                className="absolute right-1 top-1 z-20 flex items-center gap-0.5 rounded-md border border-border bg-menu p-0.5"
+                                onClick={(event) => event.stopPropagation()}
+                                onPointerDown={(event) =>
+                                  event.stopPropagation()
+                                }
+                              >
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label="Duplicate"
+                                  title="Duplicate"
+                                  onClick={() => duplicateWidget(index)}
+                                >
+                                  <Copy className="size-3" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label="Delete"
+                                  title="Delete"
+                                  onClick={() => void removeWidget(index)}
+                                >
+                                  <Trash2 className="size-3" />
+                                </Button>
+                              </div>
+                              <div
+                                data-canvas-control
+                                role="presentation"
+                                aria-label="Resize widget"
+                                title="Resize widget"
+                                className="absolute bottom-0 right-0 z-20 size-3 cursor-nwse-resize border border-border bg-control"
+                                onPointerDown={(event) =>
+                                  beginCanvasInteraction(
+                                    event,
+                                    index,
+                                    "resize"
+                                  )
+                                }
+                              />
+                            </>
+                          ) : null}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      <aside className="grid min-w-0 content-start gap-3">
+        <h3 className="text-sm font-semibold">Inspector</h3>
         {widgets.length === 0 ? (
           <p className="text-sm text-muted-foreground">No widgets.</p>
+        ) : !selectedWidget ? (
+          <EmptyState
+            icon={<MousePointerClick className="size-5" />}
+            title="Select a widget"
+          />
         ) : (
           <div className="grid gap-2">
             {widgets.map((widget, index) => {
               const id = widget_id(widget, index);
+              if (id !== selectedId) return null;
               const type = as_text(widget.type, "text");
               const definition = app_widget_definition(type);
               const props = is_object(widget.props) ? widget.props : {};
-              const selected = editingWidget === id;
               return (
                 <div
                   key={id}
-                  draggable={!disabled}
-                  onDragStart={() => setDraggingWidget(index)}
-                  onDragOver={(event) => {
-                    event.preventDefault();
-                    if (event.dataTransfer) {
-                      event.dataTransfer.dropEffect = "move";
-                    }
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    if (draggingWidget !== null) {
-                      reorderWidget(draggingWidget, index);
-                    }
-                    setDraggingWidget(null);
-                  }}
-                  onDragEnd={() => setDraggingWidget(null)}
-                  className={`border border-border bg-background p-3 ${
-                    draggingWidget === index ? "opacity-60" : ""
-                  }`}
+                  className="border border-border bg-background p-3"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <GripVertical
-                      className="size-3.5 shrink-0 cursor-grab text-muted-foreground"
-                      aria-hidden="true"
-                    />
                     <span className="text-sm font-medium">
                       {definition?.label ?? type}
                     </span>
@@ -1414,12 +1752,12 @@ export function PageDesigner({
                       <Button
                         size="icon-sm"
                         variant="ghost"
-                        aria-label="Edit widget"
-                        title="Edit widget"
-                        onClick={() => setEditingWidget(selected ? null : id)}
+                        aria-label="Duplicate widget"
+                        title="Duplicate widget"
+                        onClick={() => duplicateWidget(index)}
                         disabled={disabled}
                       >
-                        <Pencil className="size-3.5" />
+                        <Copy className="size-3.5" />
                       </Button>
                       <Button
                         size="icon-sm"
@@ -1433,8 +1771,7 @@ export function PageDesigner({
                       </Button>
                     </div>
                   </div>
-                  {selected ? (
-                    <div className="mt-3 grid gap-3">
+                  <div className="mt-3 grid gap-3">
                       {definition ? (
                         definition.props.map((prop) =>
                           prop.key === "widgets" && type === "container" ? (
@@ -1540,144 +1877,75 @@ export function PageDesigner({
                         </Select>
                       </div>
                       <div className="grid gap-3">
-                        <Label>Canvas</Label>
-                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                          {[
-                            ["x", "Start"],
-                            ["w", "Span"],
-                            ["y", "Row"],
-                            ["h", "Height"],
-                          ].map(([key, label]) => (
-                            <div key={key} className="grid gap-1">
-                              <Label
-                                htmlFor={`widget-${key}-${id}`}
-                                className="text-xs text-muted-foreground"
-                              >
-                                {label}
-                              </Label>
-                              <Input
-                                id={`widget-${key}-${id}`}
-                                type="number"
-                                min={key === "w" || key === "h" ? 1 : 0}
-                                max={
-                                  key === "x"
-                                    ? 11
-                                    : key === "w"
-                                      ? 12
-                                      : undefined
-                                }
-                                value={
-                                  is_object(widget.layout) &&
-                                  widget.layout[key] !== undefined &&
-                                  widget.layout[key] !== null
-                                    ? String(widget.layout[key])
-                                    : ""
-                                }
-                                onChange={(event) => {
-                                  const raw = event.target.value;
-                                  updateWidget(index, (current) => {
-                                    const layout = is_object(current.layout)
-                                      ? { ...current.layout }
-                                      : {};
-                                    if (raw === "") delete layout[key];
-                                    else layout[key] = Number(raw);
-                                    return { ...current, layout };
-                                  });
-                                }}
-                                disabled={disabled}
-                              />
-                            </div>
-                          ))}
+                        <div className="flex items-center justify-between gap-2">
+                          <Label>Canvas</Label>
+                          <span className="text-xs text-muted-foreground">
+                            {
+                              CANVAS_DEVICES.find(
+                                (entry) => entry.value === device
+                              )?.label
+                            }
+                          </span>
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="grid gap-1">
-                            <Label
-                              htmlFor={`widget-md-span-${id}`}
-                              className="text-xs text-muted-foreground"
-                            >
-                              Tablet span
-                            </Label>
-                            <Input
-                              id={`widget-md-span-${id}`}
-                              type="number"
-                              min={1}
-                              max={12}
-                              value={
-                                is_object(widget.layout) &&
-                                is_object(widget.layout.breakpoints) &&
-                                is_object(widget.layout.breakpoints.md) &&
-                                widget.layout.breakpoints.md.w !== undefined
-                                  ? String(widget.layout.breakpoints.md.w)
-                                  : ""
-                              }
-                              onChange={(event) => {
-                                const raw = event.target.value;
-                                updateWidget(index, (current) => {
-                                  const layout = is_object(current.layout)
-                                    ? { ...current.layout }
-                                    : {};
-                                  const breakpoints = is_object(
-                                    layout.breakpoints
-                                  )
-                                    ? { ...layout.breakpoints }
-                                    : {};
-                                  const md = is_object(breakpoints.md)
-                                    ? { ...breakpoints.md }
-                                    : {};
-                                  if (raw === "") delete md.w;
-                                  else md.w = Number(raw);
-                                  breakpoints.md = md;
-                                  layout.breakpoints = breakpoints;
-                                  return { ...current, layout };
-                                });
-                              }}
-                              disabled={disabled}
-                            />
-                          </div>
-                          <div className="grid gap-1">
-                            <Label
-                              htmlFor={`widget-sm-span-${id}`}
-                              className="text-xs text-muted-foreground"
-                            >
-                              Mobile span
-                            </Label>
-                            <Input
-                              id={`widget-sm-span-${id}`}
-                              type="number"
-                              min={1}
-                              max={12}
-                              value={
-                                is_object(widget.layout) &&
-                                is_object(widget.layout.breakpoints) &&
-                                is_object(widget.layout.breakpoints.sm) &&
-                                widget.layout.breakpoints.sm.w !== undefined
-                                  ? String(widget.layout.breakpoints.sm.w)
-                                  : ""
-                              }
-                              onChange={(event) => {
-                                const raw = event.target.value;
-                                updateWidget(index, (current) => {
-                                  const layout = is_object(current.layout)
-                                    ? { ...current.layout }
-                                    : {};
-                                  const breakpoints = is_object(
-                                    layout.breakpoints
-                                  )
-                                    ? { ...layout.breakpoints }
-                                    : {};
-                                  const sm = is_object(breakpoints.sm)
-                                    ? { ...breakpoints.sm }
-                                    : {};
-                                  if (raw === "") delete sm.w;
-                                  else sm.w = Number(raw);
-                                  breakpoints.sm = sm;
-                                  layout.breakpoints = breakpoints;
-                                  return { ...current, layout };
-                                });
-                              }}
-                              disabled={disabled}
-                            />
-                          </div>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          {(
+                            [
+                              ["x", "Start"],
+                              ["w", "Span"],
+                              ["y", "Row"],
+                              ["h", "Height"],
+                            ] as const
+                          ).map(([key, label]) => {
+                            const slot = canvas_slot(widget, device);
+                            return (
+                              <div key={key} className="grid gap-1">
+                                <Label
+                                  htmlFor={`widget-${key}-${id}`}
+                                  className="text-xs text-muted-foreground"
+                                >
+                                  {label}
+                                </Label>
+                                <Input
+                                  id={`widget-${key}-${id}`}
+                                  type="number"
+                                  min={key === "w" || key === "h" ? 1 : 0}
+                                  max={
+                                    key === "x"
+                                      ? 11
+                                      : key === "w"
+                                        ? 12
+                                        : undefined
+                                  }
+                                  value={String(slot[key])}
+                                  onChange={(event) => {
+                                    const raw = event.target.value;
+                                    if (raw === "") return;
+                                    updateWidget(index, (current) => {
+                                      const next = canvas_slot(
+                                        current,
+                                        device
+                                      );
+                                      next[key] = Number(raw);
+                                      next.x = clamp_number(next.x, 0, 11);
+                                      next.y = Math.max(0, next.y);
+                                      next.w = clamp_number(
+                                        next.w,
+                                        1,
+                                        12 - next.x
+                                      );
+                                      next.h = Math.max(1, next.h);
+                                      return apply_canvas_slot(
+                                        current,
+                                        device,
+                                        next
+                                      );
+                                    });
+                                  }}
+                                  disabled={disabled}
+                                />
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                       <WidgetVisibilityFields
@@ -1831,13 +2099,13 @@ export function PageDesigner({
                         </div>
                       </div>
                     </div>
-                  ) : null}
                 </div>
               );
             })}
           </div>
         )}
-      </section>
+      </aside>
+      </div>
 
       {is_container ? null : (
       <section className="grid gap-3">

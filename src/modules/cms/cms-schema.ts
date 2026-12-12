@@ -17,6 +17,10 @@ const INTERNAL_TABLES = new Set([
   "et_sessions",
   "login_attempts",
   "password_resets",
+  "password_reset_attempts",
+  "eterc_email_verifications",
+  "eterc_signup_attempts",
+  "eterc_account_requests",
   "cms_collections",
   "cms_fields",
   "cms_migrations",
@@ -226,6 +230,46 @@ CREATE TABLE IF NOT EXISTS "cms_audit_log" (
   "subject" TEXT,
   "detail" TEXT,
   "ip" TEXT,
+  "created_at" INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "password_reset_attempts" (
+  "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "target_table" TEXT NOT NULL,
+  "identifier" TEXT NOT NULL,
+  "ip_address" TEXT NOT NULL DEFAULT '',
+  "attempted_at" INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "eterc_email_verifications" (
+  "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "target_table" TEXT NOT NULL,
+  "target_id" INTEGER NOT NULL,
+  "email" TEXT NOT NULL,
+  "token" TEXT NOT NULL,
+  "expiry_date" INTEGER NOT NULL,
+  "used" INTEGER NOT NULL DEFAULT 0,
+  "created_at" INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "eterc_signup_attempts" (
+  "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "email" TEXT NOT NULL,
+  "ip_address" TEXT NOT NULL DEFAULT '',
+  "attempted_at" INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "eterc_account_requests" (
+  "id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "username" TEXT NOT NULL,
+  "email" TEXT NOT NULL,
+  "name" TEXT NOT NULL DEFAULT '',
+  "message" TEXT NOT NULL DEFAULT '',
+  "status" TEXT NOT NULL DEFAULT 'pending_email',
+  "verified_at" INTEGER,
+  "decided_at" INTEGER,
+  "decided_by" INTEGER,
+  "ip_address" TEXT NOT NULL DEFAULT '',
   "created_at" INTEGER NOT NULL
 );
 
@@ -674,6 +718,14 @@ CREATE INDEX IF NOT EXISTS "cms_sequences_lookup_idx" ON "cms_sequences"("collec
 CREATE INDEX IF NOT EXISTS "cms_revisions_record_idx" ON "cms_revisions"("collection", "record_key", "created_at");
 CREATE INDEX IF NOT EXISTS "cms_recycle_bin_collection_idx" ON "cms_recycle_bin"("collection", "deleted_at");
 CREATE INDEX IF NOT EXISTS "cms_audit_log_created_idx" ON "cms_audit_log"("created_at");
+CREATE INDEX IF NOT EXISTS "password_reset_attempts_lookup_idx" ON "password_reset_attempts"("target_table", "identifier", "attempted_at");
+CREATE INDEX IF NOT EXISTS "password_reset_attempts_ip_idx" ON "password_reset_attempts"("ip_address", "attempted_at");
+CREATE INDEX IF NOT EXISTS "eterc_email_verifications_token_idx" ON "eterc_email_verifications"("token");
+CREATE INDEX IF NOT EXISTS "eterc_email_verifications_target_idx" ON "eterc_email_verifications"("target_table", "target_id", "created_at");
+CREATE INDEX IF NOT EXISTS "eterc_signup_attempts_email_idx" ON "eterc_signup_attempts"("email", "attempted_at");
+CREATE INDEX IF NOT EXISTS "eterc_signup_attempts_ip_idx" ON "eterc_signup_attempts"("ip_address", "attempted_at");
+CREATE INDEX IF NOT EXISTS "eterc_account_requests_status_idx" ON "eterc_account_requests"("status", "created_at");
+CREATE INDEX IF NOT EXISTS "eterc_account_requests_email_idx" ON "eterc_account_requests"("email");
 CREATE INDEX IF NOT EXISTS "cms_app_pages_app_idx" ON "cms_app_pages"("app_id", "sort");
 CREATE INDEX IF NOT EXISTS "cms_app_menu_app_idx" ON "cms_app_menu"("app_id", "sort");
 CREATE INDEX IF NOT EXISTS "cms_app_queries_app_idx" ON "cms_app_queries"("app_id", "page_id");

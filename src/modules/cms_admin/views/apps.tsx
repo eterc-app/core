@@ -22,6 +22,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Save,
   Share2,
   Shield,
   SlidersHorizontal,
@@ -29,13 +30,13 @@ import {
   Trash2,
   Upload,
   UserPlus,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/app/ConfirmDialog";
 import { PageActions } from "@/components/app/PageActions";
 import {
   PageActionsPortal,
-  PageSidebarPortal,
   useSetNavbarMeta,
 } from "@/components/app/PageActionsSlot";
 import { Badge } from "@/components/ui/badge";
@@ -50,6 +51,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -90,15 +92,14 @@ import type {
   PortalPrincipalLink,
   PortalUser,
 } from "@/modules/portal/portal-auth";
-import { EmptyState, cms_call } from "./ui";
+import { EmptyState, cms_call, format_relative } from "./ui";
 import { PageDesigner } from "./PageDesigner";
 import { AppProfileEditor, type ProfileIssueView } from "./AppProfileEditor";
 import { CapabilityRunner } from "./CapabilityRunner";
 import { resolve_app_settings } from "@/modules/app_runtime/app-settings";
-import { PageSidebarNav } from "./PageSidebarNav";
 
 interface AppsState {
-  apps: CmsApp[];
+  apps: Array<CmsApp & { page_count?: number }>;
   collections: CmsCollectionWithFields[];
   roles: CmsRole[];
   reports: Array<{ id: string; name: string; type: string }>;
@@ -240,6 +241,25 @@ export default function AppsBuilder(_props: EtViewProps) {
   const [loading, setLoading] = useState(true);
   const [appLoading, setAppLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const write_app_query = useCallback((slug: string, replace = false) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if ((url.searchParams.get("app") ?? "") === slug) return;
+    if (slug) url.searchParams.set("app", slug);
+    else url.searchParams.delete("app");
+    const target = `${url.pathname}${url.search}${url.hash}`;
+    if (replace) window.history.replaceState(null, "", target);
+    else window.history.pushState(null, "", target);
+  }, []);
+
+  const select_app = useCallback(
+    (slug: string) => {
+      setSelectedSlug(slug);
+      write_app_query(slug);
+    },
+    [write_app_query]
+  );
 
   const [appDialog, setAppDialog] = useState(false);
   const [appName, setAppName] = useState("");
@@ -385,36 +405,46 @@ export default function AppsBuilder(_props: EtViewProps) {
     }
   }, [settingsJson]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const result = await cms_call<AppsState>("apps_state");
-      let reports: AppsState["reports"] = [];
+  const load = useCallback(
+    async (preferred_slug?: string) => {
+      setLoading(true);
       try {
-        const reportState = await cms_call<{
-          reports: Array<{ id: string; name: string; type: string }>;
-        }>("reports_state");
-        reports = Array.isArray(reportState.reports) ? reportState.reports : [];
-      } catch {
-        reports = [];
+        const result = await cms_call<AppsState>("apps_state");
+        let reports: AppsState["reports"] = [];
+        try {
+          const reportState = await cms_call<{
+            reports: Array<{ id: string; name: string; type: string }>;
+          }>("reports_state");
+          reports = Array.isArray(reportState.reports) ? reportState.reports : [];
+        } catch {
+          reports = [];
+        }
+        const apps = Array.isArray(result.apps) ? result.apps : [];
+        setState({
+          apps,
+          collections: Array.isArray(result.collections)
+            ? result.collections
+            : [],
+          roles: Array.isArray(result.roles) ? result.roles : [],
+          reports,
+        });
+        const candidate = preferred_slug ?? selectedSlug;
+        if (candidate && apps.some((app) => app.slug === candidate)) {
+          setSelectedSlug(candidate);
+        } else {
+          setSelectedSlug("");
+          write_app_query("", true);
+        }
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "Could not load apps."
+        );
+      } finally {
+        setLoading(false);
       }
-      setState({
-        apps: Array.isArray(result.apps) ? result.apps : [],
-        collections: Array.isArray(result.collections) ? result.collections : [],
-        roles: Array.isArray(result.roles) ? result.roles : [],
-        reports,
-      });
-      const nextSlug =
-        selectedSlug && result.apps.some((app) => app.slug === selectedSlug)
-          ? selectedSlug
-          : result.apps[0]?.slug ?? "";
-      setSelectedSlug(nextSlug);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not load apps.");
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedSlug]);
+    },
+    [selectedSlug, write_app_query]
+  );
 
   const loadApp = useCallback(async (slug: string) => {
     if (!slug) {
@@ -468,8 +498,16 @@ export default function AppsBuilder(_props: EtViewProps) {
   }, [loadPortal, selectedSlug]);
 
   useEffect(() => {
-    void load();
- // eslint-disable-next-line react-hooks/exhaustive-deps
+    const from_url = new URLSearchParams(window.location.search).get("app") ?? "";
+    void load(from_url);
+    const on_pop_state = () => {
+      setSelectedSlug(
+        new URLSearchParams(window.location.search).get("app") ?? ""
+      );
+    };
+    window.addEventListener("popstate", on_pop_state);
+    return () => window.removeEventListener("popstate", on_pop_state);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -491,14 +529,14 @@ export default function AppsBuilder(_props: EtViewProps) {
       setAppDialog(false);
       setAppName("");
       setAppDescription("");
-      await load();
-      setSelectedSlug(created.slug);
+      await load(created.slug);
+      select_app(created.slug);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not create the app.");
     } finally {
       setBusy(false);
     }
-  }, [appDescription, appName, load]);
+  }, [appDescription, appName, load, select_app]);
 
   const openAppEdit = useCallback(() => {
     if (!appState) return;
@@ -1949,8 +1987,8 @@ export default function AppsBuilder(_props: EtViewProps) {
       setImportJson("");
       setImportName("");
       setImportSlug("");
-      await load();
-      setSelectedSlug(created.slug);
+      await load(created.slug);
+      select_app(created.slug);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not import the app."
@@ -1958,7 +1996,7 @@ export default function AppsBuilder(_props: EtViewProps) {
     } finally {
       setBusy(false);
     }
-  }, [importJson, importName, importSlug, load]);
+  }, [importJson, importName, importSlug, load, select_app]);
 
   const exportApp = useCallback(async () => {
     if (!appState) return;
@@ -1989,7 +2027,9 @@ export default function AppsBuilder(_props: EtViewProps) {
   useSetNavbarMeta(
     useMemo(
       () => ({
-        pageSidebar: true,
+        section: appState ? "Apps" : undefined,
+        title: appState?.app.name,
+        onBack: appState ? () => select_app("") : null,
         rightSidebarPanel: appState
           ? {
               title: "Export",
@@ -2017,7 +2057,7 @@ export default function AppsBuilder(_props: EtViewProps) {
             }
           : undefined,
       }),
-      [appState, busy, exportApp]
+      [appState, busy, exportApp, select_app]
     )
   );
 
@@ -2256,87 +2296,112 @@ export default function AppsBuilder(_props: EtViewProps) {
     [refreshPortal]
   );
 
-  const pageSidebar = (
-    <PageSidebarNav
-      title="Apps"
-      count={state.apps.length}
-      emptyText="No apps yet."
-      items={state.apps.map((app) => ({
-        id: app.id,
-        label: app.name,
-        icon: <LayoutGrid className="size-3.5" strokeWidth={1.75} />,
-        active: app.slug === selectedSlug,
-        badge:
-          app.status !== "active" ? (
-            <Badge variant="secondary" className="rounded-md text-xs">
-              inactive
-            </Badge>
-          ) : undefined,
-        onSelect: () => setSelectedSlug(app.slug),
-      }))}
-      footer={
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="w-full justify-start rounded-lg"
-          onClick={() => setAppDialog(true)}
-        >
-          <Plus className="size-3.5" />
-          New
-        </Button>
-      }
-    />
+  const appList = (
+    <div className="overflow-hidden">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>App</TableHead>
+            <TableHead className="w-24">Pages</TableHead>
+            <TableHead className="w-40">Updated</TableHead>
+            <TableHead className="w-12" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {state.apps.map((app) => (
+            <TableRow
+              key={app.id}
+              className="cursor-pointer"
+              onClick={() => select_app(app.slug)}
+            >
+              <TableCell>
+                <div className="flex items-center gap-2">
+                  <span className="font-medium">{app.name}</span>
+                  {app.status !== "active" ? (
+                    <Badge variant="secondary" className="rounded-md text-xs">
+                      inactive
+                    </Badge>
+                  ) : null}
+                </div>
+                {app.description ? (
+                  <p className="mt-1 max-w-md truncate text-xs text-muted-foreground">
+                    {app.description}
+                  </p>
+                ) : null}
+              </TableCell>
+              <TableCell className="text-sm tabular-nums">
+                {app.page_count ?? 0}
+              </TableCell>
+              <TableCell className="text-sm text-muted-foreground">
+                {format_relative(app.updated_at)}
+              </TableCell>
+              <TableCell className="text-right">
+                <div className="flex justify-end">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Actions for ${app.name}`}
+                        title="Actions"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <EllipsisVertical
+                          className="size-4"
+                          strokeWidth={2.75}
+                        />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuItem asChild>
+                        <Link
+                          href={`/app/${app.slug}?preview=1`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <Play />
+                          Preview
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem asChild>
+                        <Link
+                          href={`/portal/${app.slug}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <ExternalLink />
+                          Portal
+                        </Link>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => select_app(app.slug)}>
+                        <LayoutGrid />
+                        Manage
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
   );
 
   return (
     <div className="app-page">
       {dialog}
       <PageActionsPortal>
-        {appState ? (
-          <>
-            {appState.pages.some((page) => page.audience === "staff") ? (
-              <Button
-                asChild
-                variant="outline"
-                size="icon-sm"
-                title="Open"
-                aria-label="Open"
-              >
-                <Link
-                  href={`/app/${appState.app.slug}?preview=1`}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Open"
-                  aria-label="Open"
-                >
-                  <ExternalLink className="size-4" />
-                </Link>
-              </Button>
-            ) : null}
-            {appState.pages.some(
-              (page) => page.status === "published" && page.audience === "portal"
-            ) ? (
-              <Button
-                asChild
-                variant="outline"
-                size="icon-sm"
-                title="Portal"
-                aria-label="Portal"
-              >
-                <Link
-                  href={`/portal/${appState.app.slug}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Portal"
-                  aria-label="Portal"
-                >
-                  <Shield className="size-4" />
-                </Link>
-              </Button>
-            ) : null}
-          </>
-        ) : null}
+        <Button
+          type="button"
+          size="icon"
+          title="New app"
+          aria-label="New app"
+          onClick={() => setAppDialog(true)}
+        >
+          <Plus className="size-4" />
+        </Button>
         <PageActions
           items={[
             {
@@ -2347,6 +2412,32 @@ export default function AppsBuilder(_props: EtViewProps) {
             },
             ...(appState
               ? [
+                  ...(appState.pages.some(
+                    (page) => page.audience === "staff"
+                  )
+                    ? [
+                        {
+                          label: "Open",
+                          icon: <ExternalLink className="size-4" />,
+                          href: `/app/${appState.app.slug}?preview=1`,
+                          external: true,
+                        },
+                      ]
+                    : []),
+                  ...(appState.pages.some(
+                    (page) =>
+                      page.status === "published" &&
+                      page.audience === "portal"
+                  )
+                    ? [
+                        {
+                          label: "Portal",
+                          icon: <Shield className="size-4" />,
+                          href: `/portal/${appState.app.slug}`,
+                          external: true,
+                        },
+                      ]
+                    : []),
                   {
                     label: "Edit",
                     icon: <Pencil className="size-4" />,
@@ -2387,41 +2478,55 @@ export default function AppsBuilder(_props: EtViewProps) {
  />
       </PageActionsPortal>
 
-      <PageSidebarPortal>{pageSidebar}</PageSidebarPortal>
-      <div className="md:hidden">{pageSidebar}</div>
-
       <section className="min-w-0 space-y-5">
-          {appLoading ? (
+        {!selectedSlug ? (
+          loading ? (
             <div className="flex items-center gap-2 bg-background p-6 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />
-              Loading app…
+              Loading apps…
             </div>
-          ) : !appState ? (
+          ) : state.apps.length === 0 ? (
             <EmptyState
               icon={<LayoutGrid className="size-5" />}
-              title="Select an app"
-
- />
+              title="No apps"
+            />
           ) : (
+            appList
+          )
+        ) : appLoading ? (
+          <div className="flex items-center gap-2 bg-background p-6 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            Loading app…
+          </div>
+        ) : !appState ? (
+          <EmptyState
+            icon={<LayoutGrid className="size-5" />}
+            title="Select an app"
+          />
+        ) : (
             <>
               <section className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold">Pages</h3>
-                  <Button size="sm" variant="outline" onClick={() => setPageDialog(true)}>
-                    <Plus className="size-3.5" />
-                    Add
-                  </Button>
-                </div>
+                <h3 className="text-sm font-semibold">Pages</h3>
                 <div className="overflow-hidden bg-background">
                   <Table>
-                    <TableHeader className="[&_th]:bg-control">
+                    <TableHeader>
                       <TableRow>
                         <TableHead>Name</TableHead>
                         <TableHead>Type</TableHead>
                         <TableHead className="hidden sm:table-cell">Collection</TableHead>
                         <TableHead>Audience</TableHead>
                         <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
+                        <TableHead className="text-right">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label="Add page"
+                            onClick={() => setPageDialog(true)}
+                          >
+                            <Plus className="size-3.5" />
+                            Add
+                          </Button>
+                        </TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -2445,7 +2550,7 @@ export default function AppsBuilder(_props: EtViewProps) {
                               }
                               disabled={busy}
                             >
-                              <SelectTrigger size="sm" className="w-32">
+                              <SelectTrigger size="sm" className="w-32 bg-surface-subtle">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
@@ -2702,7 +2807,7 @@ export default function AppsBuilder(_props: EtViewProps) {
                 <h3 className="text-sm font-semibold">App access</h3>
                 <div className="overflow-hidden bg-background">
                   <Table>
-                    <TableHeader className="[&_th]:bg-control">
+                    <TableHeader>
                       <TableRow>
                         <TableHead>Role</TableHead>
                         <TableHead>Pages</TableHead>
@@ -2730,6 +2835,7 @@ export default function AppsBuilder(_props: EtViewProps) {
                                 <Button
                                   size="sm"
                                   variant="outline"
+                                  className="bg-surface-subtle"
                                   onClick={() => openAccessPages(role)}
                                   disabled={busy || role.admin_access}
                                 >
@@ -2753,7 +2859,10 @@ export default function AppsBuilder(_props: EtViewProps) {
                                   }
                                   disabled={busy || role.admin_access}
                                 >
-                                  <SelectTrigger size="sm" className="w-28">
+                                  <SelectTrigger
+                                    size="sm"
+                                    className="w-28 bg-surface-subtle"
+                                  >
                                     <SelectValue />
                                   </SelectTrigger>
                                   <SelectContent>
@@ -2781,6 +2890,7 @@ export default function AppsBuilder(_props: EtViewProps) {
                   <Button
                     size="sm"
                     variant="outline"
+                    className="bg-surface-subtle"
                     onClick={() => {
                       setInviteResult("");
                       setInviteRoleId(
@@ -2798,7 +2908,7 @@ export default function AppsBuilder(_props: EtViewProps) {
                 </div>
                 <div className="overflow-hidden bg-background">
                   <Table>
-                    <TableHeader className="[&_th]:bg-control">
+                    <TableHeader>
                       <TableRow>
                         <TableHead>User</TableHead>
                         <TableHead>Status</TableHead>
@@ -2826,7 +2936,7 @@ export default function AppsBuilder(_props: EtViewProps) {
                               <div className="text-xs text-muted-foreground">{user.email}</div>
                               <div className="mt-1 flex flex-wrap gap-1">
                                 {(portalState?.links[String(user.id)] ?? []).map((link) => (
-                                  <Badge key={link.id} variant="outline" className="rounded-md text-xs">
+                                  <Badge key={link.id} variant="outline" className="rounded-md bg-surface-subtle text-xs">
                                     {link.collection}:{link.record_key}
                                   </Badge>
                                 ))}
@@ -2850,7 +2960,7 @@ export default function AppsBuilder(_props: EtViewProps) {
                                     (candidate) => candidate.id === entry.app_id
                                   );
                                   return (
-                                    <Badge key={entry.id} variant="outline" className="rounded-md text-xs">
+                                    <Badge key={entry.id} variant="outline" className="rounded-md bg-surface-subtle text-xs">
                                       {app?.name ?? entry.app_id}
                                     </Badge>
                                   );
@@ -4079,10 +4189,33 @@ export default function AppsBuilder(_props: EtViewProps) {
           if (!open) setSettingsPage(null);
         }}
       >
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent
+          className="w-[calc(100vw-2rem)] max-w-none sm:w-[calc(100vw-3rem)]"
+          bodyClassName="overflow-x-hidden"
+          showCloseButton={false}
+        >
+          <DialogHeader className="flex-row items-center justify-between gap-3 pr-0">
             <DialogTitle>Page settings</DialogTitle>
-
+            <div className="flex items-center gap-2">
+              <Button
+                onClick={() => void savePageSettings()}
+                disabled={busy}
+                size="sm"
+              >
+                <Save className="size-3.5" />
+                Save
+              </Button>
+              <DialogClose asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close"
+                  title="Close"
+                >
+                  <X className="size-4" />
+                </Button>
+              </DialogClose>
+            </div>
           </DialogHeader>
           <div className="grid gap-4">
             {pageSettings ? (
@@ -4144,11 +4277,6 @@ export default function AppsBuilder(_props: EtViewProps) {
               </div>
             ) : null}
           </div>
-          <DialogFooter>
-            <Button onClick={() => void savePageSettings()} disabled={busy}>
-              Save
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 

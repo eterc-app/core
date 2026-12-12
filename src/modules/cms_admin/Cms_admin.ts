@@ -61,6 +61,7 @@ import {
   delete_app_page,
   delete_app_query,
   delete_app_share,
+  count_app_pages,
   delete_app_version,
   export_app,
   get_app,
@@ -1187,8 +1188,13 @@ export default class Cms_admin extends Eterc {
 
   async apps_state() {
     const principal = await this.principal();
+    const apps = await list_apps_for_principal(principal);
+    const pageCounts = await Promise.all(apps.map((app) => count_app_pages(app.id)));
     return {
-      apps: await list_apps_for_principal(principal),
+      apps: apps.map((app, index) => ({
+        ...app,
+        page_count: pageCounts[index] ?? 0,
+      })),
       collections: await list_collections({ include_hidden: false }),
       roles: await list_roles(),
     };

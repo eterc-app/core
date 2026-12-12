@@ -24,7 +24,6 @@ import {
   Info,
   Loader2,
   Lock,
-  MoreHorizontal,
   MoreVertical,
   Pencil,
   Plus,
@@ -2278,7 +2277,7 @@ function BuilderCanvas({ data }: { data: BuilderProps }) {
               title="More flow actions"
               aria-label="More flow actions"
             >
-              <MoreHorizontal className="size-3.5" />
+              <MoreVertical className="size-3.5" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-48">

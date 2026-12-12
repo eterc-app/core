@@ -3,6 +3,26 @@
 export const BASE_URL = process.env.ET_BASE_URL ?? "/";
 export const ENV = process.env.NODE_ENV === "production" ? "production" : "dev";
 
+/**
+ * Canonical public origin for links that leave the app (email, webhooks).
+ *
+ * `BASE_URL` is a path prefix and is usually `/`, so it cannot produce an
+ * absolute link. Password-reset and verification email therefore require this
+ * value (or an absolute `ET_BASE_URL`) and fail closed without it.
+ */
+export const PUBLIC_ORIGIN = normalize_public_origin(process.env.ET_PUBLIC_ORIGIN ?? "");
+
+/** Trust `x-forwarded-for` / `x-real-ip`. Only enable behind a real proxy. */
+export const TRUST_PROXY = /^(1|true|yes)$/i.test(
+  (process.env.ET_TRUST_PROXY ?? "").trim()
+);
+
+function normalize_public_origin(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^\s/]+(?::\d+)?$/i.test(trimmed)) return "";
+  return trimmed;
+}
+
 /** Default module when no module segment is present. */
 export const DEFAULT_MODULE = "setup";
 
@@ -71,7 +91,7 @@ export interface LoginConfig {
 
 export const LOGIN_CONFIG: LoginConfig = {
   default_view_file: "login_default",
-  max_failed_attempts: 3,
+  max_failed_attempts: 15,
   block_duration: 900,
   password_hash_cost: 11,
   reset_token_lifespan: 3600,

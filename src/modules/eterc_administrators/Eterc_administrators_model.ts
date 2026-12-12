@@ -1,4 +1,5 @@
 ﻿import { hashSync } from "bcryptjs";
+import * as crypto from "node:crypto";
 import { type Db, type Row } from "@/engine/db";
 import { configuredDatabaseProvider } from "@/engine/db/gateway";
 import { eterc_tokens, hashAuthToken } from "@/engine/Eterc_tokens";
@@ -6,6 +7,10 @@ import { Model } from "@/engine/model";
 import { post } from "@/engine/post";
 import { session_set } from "@/engine/session";
 import { make_rand_str } from "@/engine/String_service";
+import {
+  create_account_token,
+  hash_account_token,
+} from "@/modules/login/login-tokens";
 import { ensure_administrator_schema } from "./administrator-schema";
 
 const ADMINISTRATOR_COLUMNS = [
@@ -441,6 +446,210 @@ export class Eterc_administrators_model extends Model {
 
       return true;
     });
+  }
+
+  // -----------------------------------------------------------------
+  // Access requests (request-mode sign-up)
+  // -----------------------------------------------------------------
+
+  /** Verified requests waiting for an administrator decision. */
+  async list_access_requests(): Promise<Row[]> {
+    try {
+      return (await this.db.query_bind(
+        `SELECT id, username, email, name, message, created_at, verified_at
+           FROM eterc_account_requests
+          WHERE status = 'pending'
+          ORDER BY created_at ASC`,
+        [],
+      )) as Row[];
+    } catch {
+      // A database created before this feature simply has no queue yet.
+      return [];
+    }
+  }
+
+  /**
+   * Approve a verified request: create an active administrator with an
+   * unusable random password, then let the controller email a set-password link.
+   */
+  async approve_access_request(
+    request_id: number,
+    admin_id: number,
+  ): Promise<{
+    ok: boolean;
+    message?: string;
+    username?: string;
+    email?: string;
+  }> {
+    const rows = (await this.db.query_bind(
+      `SELECT * FROM eterc_account_requests
+        WHERE id = :id AND status = 'pending'
+        LIMIT 1`,
+      { id: request_id },
+    )) as Row[];
+
+    const request = rows[0];
+
+    if (!request) {
+      return { ok: false, message: "That request is no longer pending." };
+    }
+
+    const username = String(request.username ?? "").trim();
+    const email = String(request.email ?? "").trim();
+
+    if (!(await this.is_username_available(username))) {
+      return { ok: false, message: "That username is already taken." };
+    }
+    if (!(await this.is_email_available(email))) {
+      return { ok: false, message: "That email address is already registered." };
+    }
+
+    const roles = (await this.db.query_bind(
+      "SELECT id FROM eterc_roles WHERE user_level_id = 1 ORDER BY id ASC LIMIT 1",
+      [],
+    )) as Row[];
+    const role_id = Number(roles[0]?.id ?? 0);
+
+    if (role_id <= 0) {
+      return { ok: false, message: "The Admin role is missing." };
+    }
+
+    // The account cannot sign in until the emailed link sets a password.
+    const placeholder = this.hash_password(make_rand_str(48));
+    const now = Math.floor(Date.now() / 1000);
+
+    const approved = await this.db.transaction(async (trx: Db) => {
+      const updated = (await trx.query_bind(
+        `UPDATE eterc_account_requests
+            SET status = 'approved', decided_at = :now, decided_by = :admin_id
+          WHERE id = :id AND status = 'pending'`,
+        { now, admin_id, id: request_id },
+      )) as { affectedRows?: number };
+
+      if (Number(updated.affectedRows ?? 0) !== 1) {
+        return false;
+      }
+
+      const eterc_user_id = await trx.insert(
+        { code: make_rand_str(32), user_level_id: 1 },
+        "eterc_users",
+      );
+
+      await trx.insert(
+        {
+          username,
+          email,
+          first_name: String(request.name ?? "").slice(0, 80),
+          last_name: "",
+          title: "",
+          password: placeholder,
+          eterc_user_id,
+          active: 1,
+          failed_login_attempts: 0,
+          last_failed_attempt: 0,
+          login_blocked_until: 0,
+          failed_login_ip: "",
+        },
+        this.table_name,
+      );
+
+      return true;
+    });
+
+    if (!approved) {
+      return { ok: false, message: "That request was already decided." };
+    }
+
+    await this.audit_account(admin_id, "account.request_approved", email, username);
+    return { ok: true, username, email };
+  }
+
+  /** Reject a verified request. */
+  async reject_access_request(
+    request_id: number,
+    admin_id: number,
+  ): Promise<boolean> {
+    const now = Math.floor(Date.now() / 1000);
+    const rows = (await this.db.query_bind(
+      `SELECT email FROM eterc_account_requests WHERE id = :id LIMIT 1`,
+      { id: request_id },
+    )) as Row[];
+    const updated = (await this.db.query_bind(
+      `UPDATE eterc_account_requests
+          SET status = 'rejected', decided_at = :now, decided_by = :admin_id
+        WHERE id = :id AND status = 'pending'`,
+      { now, admin_id, id: request_id },
+    )) as { affectedRows?: number };
+
+    if (Number(updated.affectedRows ?? 0) !== 1) {
+      return false;
+    }
+
+    await this.audit_account(
+      admin_id,
+      "account.request_rejected",
+      String(rows[0]?.email ?? ""),
+      "",
+    );
+    return true;
+  }
+
+  /**
+   * Create a single-use set-password link for an approved administrator.
+   * Returns the raw token; only its hash is stored.
+   */
+  async create_password_invite(identifier: string): Promise<string> {
+    const token = create_account_token();
+    const now = Math.floor(Date.now() / 1000);
+
+    await this.db.transaction(async (trx: Db) => {
+      await trx.query_bind(
+        `UPDATE password_resets SET used = 1
+          WHERE target_table = :target_table
+            AND identifier = :identifier
+            AND used = 0`,
+        { target_table: this.table_name, identifier },
+      );
+
+      await trx.insert(
+        {
+          target_table: this.table_name,
+          identifier,
+          token: hash_account_token(token),
+          expiry_date: now + 60 * 60 * 24,
+          used: 0,
+          created_at: now,
+        },
+        "password_resets",
+      );
+    });
+
+    return token;
+  }
+
+  private async audit_account(
+    actor_id: number,
+    action: string,
+    subject: string,
+    detail: string,
+  ): Promise<void> {
+    try {
+      await this.db.insert(
+        {
+          id: crypto.randomUUID(),
+          actor_kind: "admin",
+          actor_id,
+          action,
+          subject: subject || null,
+          detail: detail || null,
+          ip: "",
+          created_at: Math.floor(Date.now() / 1000),
+        },
+        "cms_audit_log",
+      );
+    } catch {
+      // Audit is best effort.
+    }
   }
 }
 

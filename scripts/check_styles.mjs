@@ -318,7 +318,7 @@ const pageActions = read("src/components/app/PageActions.tsx");
 for (const token of [
   "DropdownMenuTrigger",
   'aria-label={label}',
-  "MoreHorizontal",
+  "MoreVertical",
   "destructive",
 ]) {
   if (!pageActions.includes(token)) {
@@ -491,6 +491,7 @@ for (const token of [
   "style={background_style(background)}",
   "social_providers",
   "login_error_message",
+  "sign_up_url",
   "site_host",
 ]) {
   if (!loginDefault.includes(token)) {
@@ -522,11 +523,11 @@ if (!read(".gitignore").includes("/data/settings/login.secrets.json")) {
 const loginSettingsFile = path.join(root, "data", "settings", "login.json");
 if (
   fs.existsSync(loginSettingsFile) &&
-  !fs.readFileSync(loginSettingsFile, "utf8").includes('"version": 1')
+  !fs.readFileSync(loginSettingsFile, "utf8").includes('"version": 2')
 ) {
   problems.push("data/settings/login.json must contain the versioned defaults");
 }
-if (!read("src/modules/login/login-settings.ts").includes("version: 1")) {
+if (!read("src/modules/login/login-settings.ts").includes("version: 2")) {
   problems.push("login-settings.ts must keep versioned default settings");
 }
 
